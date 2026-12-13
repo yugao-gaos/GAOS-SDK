@@ -497,12 +497,14 @@ describe('RFC-010 completed migration-informed scope', () => {
     };
     const preparedInterest = kernel.prepareInterest(interest);
     expect(preparedInterest.deltas[0]).toMatchObject({
+      observationRevision: 1,
       scopeId: 'phone',
       origin: 'interest',
       viewRevision: 0,
       body: { kind: 'snapshot' },
     });
     kernel.commit(preparedInterest);
+    expect(kernel.snapshot('alpha').observationRevision).toBe(0);
     expect(kernel.digest()).toBe(gameplayDigest);
     expect(kernel.observe('alpha', 'phone').entities.map(({ id }) => id))
       .toEqual(['entity-3']);
@@ -544,6 +546,7 @@ describe('RFC-010 completed migration-informed scope', () => {
       sig: await signSubmissionV1(pair.privateKey, widenedEnvelope),
     });
     expect(widened.deltas[0]).toMatchObject({
+      observationRevision: 2,
       origin: 'interest',
       body: { kind: 'snapshot' },
     });
@@ -597,6 +600,8 @@ describe('RFC-010 completed migration-informed scope', () => {
 
     const advance = kernel.prepareAdvance();
     const phoneDelta = advance.deltas.find((delta) => delta.scopeId === 'phone')!;
+    expect(phoneDelta.observationRevision).toBe(3);
+    expect(advance.deltas.find((delta) => delta.scopeId === 'alpha')!.observationRevision).toBe(1);
     expect(phoneDelta.codec).toBe('v2');
     expect(phoneDelta.body.kind).toBe('patch');
     expect(canonicalJson(phoneDelta.body as unknown as JsonValue).length)

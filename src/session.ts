@@ -119,6 +119,50 @@ export interface SessionStateIsolation<TState> {
   retire?(previous: TState): void;
 }
 
+export interface MutableStateIsolationOptions<TState, TSnapshot> {
+  /** Capture every mutable part of the runtime, including queued work. */
+  capture(state: TState): TSnapshot;
+  /** Restore even when the reducer threw before advancing its tick. */
+  restore(state: TState, snapshot: TSnapshot): void;
+  /** Snapshot cleanup must not throw. */
+  release?(snapshot: TSnapshot): void;
+}
+
+/**
+ * Adapt an in-place runtime to the kernel's transaction boundary. Use with
+ * SessionKernelHost (or an equivalent serialized prepare/persist/commit lane).
+ * A draft aliases its live runtime, so concurrent open preparations and direct
+ * runtime reads during persistence are not supported. The kernel's published
+ * observations remain isolated. Product reducers must return that same runtime.
+ */
+export function createMutableStateIsolation<TState, TSnapshot>(
+  options: MutableStateIsolationOptions<TState, TSnapshot>,
+): SessionStateIsolation<TState> {
+  let mark: { state: TState; snapshot: TSnapshot } | undefined;
+  return {
+    fork(state) {
+      if (mark && mark.state !== state) {
+        throw new TypeError('mutable isolation cannot share a transaction across runtimes');
+      }
+      mark ??= { state, snapshot: options.capture(state) };
+      return state;
+    },
+    discard() {
+      if (!mark) return;
+      const previous = mark;
+      options.restore(previous.state, previous.snapshot);
+      mark = undefined;
+      options.release?.(previous.snapshot);
+    },
+    retire() {
+      if (!mark) return;
+      const previous = mark;
+      mark = undefined;
+      options.release?.(previous.snapshot);
+    },
+  };
+}
+
 export interface SessionCheckpointCodec<TState> {
   id: string;
   version: string;
@@ -136,6 +180,7 @@ export interface SessionHistoryLookup {
   interestCommand(participantId: string, submissionId: string): string | undefined;
   saltIdentity(salt: string): string | undefined;
   controlTransition?(participantId: string, controlId: string): string | undefined;
+  hostControlTransition?(actorId: string, controlId: string): string | undefined;
 }
 
 interface KernelCheckpointReceipt {
@@ -169,6 +214,12 @@ interface KernelCheckpointControl {
   key: string;
   canonicalControl: string;
   receipt: ControlTransitionReceipt;
+}
+
+interface KernelCheckpointHostControl {
+  key: string;
+  canonicalControl: string;
+  receipt: HostControlTransitionReceipt;
 }
 
 interface RetainedRejection {
@@ -208,7 +259,10 @@ export interface KernelCheckpoint<TLevel = unknown, TCommand extends JsonValue =
     nextCommitmentIds: Array<[string, number]>;
     seenSalts: Array<[string, string]>;
     interests: KernelCheckpointInterest[];
+    /** Per-seat/scope delivery counters; absent in legacy checkpoints. */
+    observationRevisions?: Array<[string, number]>;
     controls?: KernelCheckpointControl[];
+    hostControls?: KernelCheckpointHostControl[];
     intentActions?: Array<[string, SubmittedAction]>;
     rejections: RetainedRejection[];
     historicalSubmissionKeys: string[];
@@ -338,6 +392,34 @@ export interface ControlTransitionReceipt {
   tick: number;
 }
 
+export interface HostControlTransitionInput {
+  /** Actual authenticated host principal; never a gameplay seat assignment. */
+  actorId: string;
+  controlId: string;
+  control: JsonValue;
+}
+
+export interface HostControlTransitionContext {
+  readonly sessionId: string;
+  readonly actorId: string;
+  readonly controlId: string;
+  readonly cursor: number;
+  readonly tick: number;
+}
+
+export interface HostControlTransitionReceipt {
+  status: 'accepted' | 'duplicate';
+  actorId: string;
+  controlId: string;
+  transitionRevision: number;
+  cursor: number;
+  tick: number;
+}
+
+export type HostControlTransitionReducer<TState> = (
+  state: TState, control: JsonValue, context: HostControlTransitionContext,
+) => TState;
+
 export type ControlTransitionReducer<TState> = (
   state: TState,
   control: JsonValue,
@@ -408,6 +490,8 @@ export interface SessionKernelOptions<
   // state type remains source-compatible. Use `defineControlTransition` for
   // state inference when declaring the callback.
   applyControlTransition?: ControlTransitionReducer<any>;
+  /** Authenticated host principals use a separate lane from gameplay seats. */
+  applyHostControlTransition?: HostControlTransitionReducer<any>;
   /**
    * Required host timestamp policy. A provider returns UTC epoch
    * milliseconds (`Date.now()` is suitable; `performance.now()` is not).
@@ -446,6 +530,8 @@ export interface SessionKernelOptions<
 }
 
 export interface SessionHeader<TLevel = unknown> {
+  /** Required to resume non-player controls; legacy sessions remain legacy. */
+  hostControl?: 'gaos.host-control.v1';
   sessionId: string;
   game: ReplayGameRef;
   levelId: string;
@@ -551,6 +637,18 @@ export type SessionEvent =
     controlId: string;
     control: JsonValue;
     canonicalControl: string;
+    /** Absent only on historical control events. */
+    result?: { status: 'playing' | 'won' | 'failed' | 'ended'; stars: number | null; actionsUsed: number };
+  })
+  | (SessionEventBase & {
+    kind: 'host-control-transition';
+    tick: number;
+    cursor: number;
+    actorId: string;
+    controlId: string;
+    control: JsonValue;
+    canonicalControl: string;
+    result: { status: 'playing' | 'won' | 'failed' | 'ended'; stars: number | null; actionsUsed: number };
   })
   | (SessionEventBase & {
     kind: 'interest';
@@ -618,6 +716,8 @@ export interface ObservationDelta<TView = TickView<unknown, unknown>> {
   interest?: { declaration: JsonValue };
   /** Durable transition watermark used to resume rejection delivery. */
   transitionRevision: number;
+  /** Dense envelope counter within this seat/scope, including rejections. */
+  observationRevision?: number;
   viewRevision: number;
   tick: number;
   codec: 'v2';
@@ -796,9 +896,15 @@ interface KernelState<TState, TCommand extends JsonValue, TView> {
   nextCommitmentIds: Map<string, number>;
   seenSalts: Map<string, string>;
   interestScopes: Map<string, InterestScopeState<TView>>;
+  /** Undefined after a legacy checkpoint whose delivery counters are unknown. */
+  observationRevisions: Map<string, number> | undefined;
   controls: Map<string, {
     canonicalControl: string;
     receipt: ControlTransitionReceipt;
+  }>;
+  hostControls: Map<string, {
+    canonicalControl: string;
+    receipt: HostControlTransitionReceipt;
   }>;
   intentActions: Map<string, SubmittedAction>;
 }
@@ -887,6 +993,9 @@ export interface SessionKernel<
   prepareControlTransition(
     input: ControlTransitionInput,
   ): Prepared<ControlTransitionReceipt, TView>;
+  prepareHostControlTransition(
+    input: HostControlTransitionInput,
+  ): Prepared<HostControlTransitionReceipt, TView>;
   prepareInterest(submission: InterestSubmission): Prepared<InterestReceipt, TView>;
   prepareSeatSignature(input: SeatSignatureInput): Prepared<void, TView>;
   commit(prepared: Prepared<unknown, TView>): void;
@@ -913,7 +1022,7 @@ export interface SessionKernel<
   ): void;
   retentionFloor(): number;
   sessionHeader(): SessionHeader<TLevel>;
-  liveTranscript(): SessionTranscript;
+  liveTranscript(): SessionTranscript<TLevel>;
   digest(): number;
 }
 
@@ -1002,6 +1111,10 @@ function receiptKey(participantId: string, submissionId: string): string {
   return `${participantId}\u0000${submissionId}`;
 }
 
+function hostControlKey(actorId: string, controlId: string): string {
+  return canonicalJson([actorId, controlId]);
+}
+
 function interestScopeKey(participantId: string, scopeId: string): string {
   return `${participantId}\u0000${scopeId}`;
 }
@@ -1048,13 +1161,32 @@ export interface PredictionSubmission<TCommand extends JsonValue> {
   command: TCommand;
 }
 
+export interface MutablePredictionAdapter<TCommand extends JsonValue, TView, TSnapshot> {
+  /** Include queues and all state affected by local prediction. */
+  capture(): TSnapshot;
+  restore(snapshot: TSnapshot): void;
+  applyAuthoritative(view: TView): void;
+  applyPending(submission: PredictionSubmission<TCommand>): void;
+  view(): TView;
+  /** Snapshot cleanup must not throw. */
+  release?(snapshot: TSnapshot): void;
+}
+
 export interface PredictionSessionOptions<TCommand extends JsonValue, TView> {
   initial?: {
     view: TView;
     transitionRevision: number;
     viewRevision: number;
+    observationRevision?: number;
   };
   applyPending(view: TView, submission: PredictionSubmission<TCommand>): TView;
+  mutable?: never;
+}
+
+export interface MutablePredictionSessionOptions<TCommand extends JsonValue, TView, TSnapshot> {
+  initial?: PredictionSessionOptions<TCommand, TView>['initial'];
+  mutable: MutablePredictionAdapter<TCommand, TView, TSnapshot>;
+  applyPending?: never;
 }
 
 export type PredictionReconcileResult<TView> =
@@ -1075,145 +1207,269 @@ export type PredictionReconcileResult<TView> =
   }
   | {
     status: 'resync_required';
-    reason: 'missing_base' | 'transition_gap' | 'invalid_delta';
+    reason: 'missing_base' | 'transition_gap' | 'observation_gap' | 'view_gap' | 'invalid_delta';
     expectedTransitionRevision?: number;
+    expectedObservationRevision?: number;
     receivedTransitionRevision: number;
   };
 
 /**
- * Client-side optimistic reconciliation over authoritative observation
- * deltas. Pending commands always replay in original local enqueue order.
+ * Optimistic reconciliation over authoritative observations. Pending commands
+ * replay in local enqueue order. Mutable adapters restore a prediction-free
+ * runtime before each correction, including unchanged rejection envelopes.
  */
-export class PredictionSession<TCommand extends JsonValue, TView> {
+export class PredictionSession<TCommand extends JsonValue, TView, TSnapshot = unknown> {
   private authoritative: TView | undefined;
   private predicted: TView | undefined;
   private transitionRevision: number | undefined;
   private authoritativeViewRevision: number | undefined;
+  private observationRevision: number | undefined;
+  private observationScope: string | undefined;
+  private runtimeBase: { snapshot: TSnapshot } | undefined;
   private readonly pendingSubmissions: PredictionSubmission<TCommand>[] = [];
 
-  constructor(private readonly options: PredictionSessionOptions<TCommand, TView>) {
-    if (!isObjectRecord(options) || typeof options.applyPending !== 'function') {
-      throw new TypeError('PredictionSession requires an applyPending function');
+  constructor(private readonly options:
+    | PredictionSessionOptions<TCommand, TView>
+    | MutablePredictionSessionOptions<TCommand, TView, TSnapshot>) {
+    if (!isObjectRecord(options as unknown)
+      || (typeof options.applyPending === 'function') === (options.mutable !== undefined)) {
+      throw new TypeError('PredictionSession requires exactly one of applyPending or mutable');
     }
     if (options.initial !== undefined) {
       if (!Number.isSafeInteger(options.initial.transitionRevision)
         || options.initial.transitionRevision < 0
         || !Number.isSafeInteger(options.initial.viewRevision)
-        || options.initial.viewRevision < 0) {
+        || options.initial.viewRevision < 0
+        || (options.initial.observationRevision !== undefined
+          && (!Number.isSafeInteger(options.initial.observationRevision)
+            || options.initial.observationRevision < 0))) {
         throw new RangeError('PredictionSession initial revisions must be non-negative integers');
       }
       this.authoritative = structuredClone(options.initial.view);
       this.predicted = structuredClone(options.initial.view);
       this.transitionRevision = options.initial.transitionRevision;
       this.authoritativeViewRevision = options.initial.viewRevision;
+      this.observationRevision = options.initial.observationRevision;
+      options.mutable?.applyAuthoritative(structuredClone(options.initial.view));
     }
+    if (options.mutable) this.runtimeBase = { snapshot: options.mutable.capture() };
+  }
+
+  private submissionCopy(submission: PredictionSubmission<TCommand>): PredictionSubmission<TCommand> {
+    if (!isObjectRecord(submission)
+      || typeof submission.participantId !== 'string' || !submission.participantId
+      || typeof submission.submissionId !== 'string' || !submission.submissionId) {
+      throw new TypeError('predicted submission must include participantId and submissionId');
+    }
+    assertJsonValue(submission.command, 'predicted command');
+    return structuredClone(submission);
+  }
+
+  private duplicate(submission: PredictionSubmission<TCommand>): boolean {
+    const key = receiptKey(submission.participantId, submission.submissionId);
+    const previous = this.pendingSubmissions.find((entry) => (
+      receiptKey(entry.participantId, entry.submissionId) === key
+    ));
+    if (!previous) return false;
+    if (canonicalJson(previous.command) !== canonicalJson(submission.command)) {
+      throw new SessionConflictError('predicted submission id was reused with different content');
+    }
+    return true;
+  }
+
+  /** Remember an input already applied by the product; does not apply it again. */
+  track(submission: PredictionSubmission<TCommand>): void {
+    const detached = this.submissionCopy(submission);
+    if (!this.duplicate(detached)) this.pendingSubmissions.push(detached);
   }
 
   predict(submission: PredictionSubmission<TCommand>): TView {
     if (this.predicted === undefined) {
-      throw new SessionAdvanceError(
-        'invalid_view',
-        'prediction requires an authoritative snapshot',
-      );
+      throw new SessionAdvanceError('invalid_view', 'prediction requires an authoritative snapshot');
     }
-    if (!isObjectRecord(submission)
-      || typeof submission.participantId !== 'string'
-      || !submission.participantId
-      || typeof submission.submissionId !== 'string'
-      || !submission.submissionId) {
-      throw new TypeError('predicted submission must include participantId and submissionId');
+    const detached = this.submissionCopy(submission);
+    if (this.duplicate(detached)) return this.view()!;
+    const runtime = this.options.mutable;
+    let next: TView;
+    if (runtime) {
+      const previous = runtime.capture();
+      try {
+        runtime.applyPending(structuredClone(detached));
+        next = structuredClone(runtime.view());
+      } catch (error) {
+        runtime.restore(previous);
+        throw error;
+      } finally {
+        runtime.release?.(previous);
+      }
+    } else {
+      next = structuredClone(this.options.applyPending!(
+        structuredClone(this.predicted), structuredClone(detached),
+      ));
     }
-    assertJsonValue(submission.command, 'predicted command');
-    const detached = structuredClone(submission);
     this.pendingSubmissions.push(detached);
-    this.predicted = structuredClone(this.options.applyPending(
-      structuredClone(this.predicted),
-      structuredClone(detached),
-    ));
-    return structuredClone(this.predicted);
+    this.predicted = next;
+    return structuredClone(next);
   }
 
   reconcile(delta: ObservationDelta<TView>): PredictionReconcileResult<TView> {
+    return this.apply(delta, false);
+  }
+
+  /** Replace the observation chain and drop every pending prediction atomically. */
+  reset(delta: ObservationDelta<TView>): PredictionReconcileResult<TView> {
+    if (delta.body.kind !== 'snapshot') {
+      return { status: 'resync_required', reason: 'missing_base', receivedTransitionRevision: delta.transitionRevision };
+    }
+    return this.apply(delta, true);
+  }
+
+  private apply(delta: ObservationDelta<TView>, reset: boolean): PredictionReconcileResult<TView> {
     const origin = delta.origin ?? 'resolution';
-    if (this.transitionRevision !== undefined
-      && delta.transitionRevision <= this.transitionRevision) {
+    const scope = interestScopeKey(delta.seat, delta.scopeId ?? delta.seat);
+    const repair = origin === 'snapshot' && delta.body.kind === 'snapshot';
+    const adoptingSnapshot = repair && this.observationRevision === undefined
+      && delta.observationRevision !== undefined;
+    if (!Number.isSafeInteger(delta.transitionRevision) || delta.transitionRevision < 0
+      || !Number.isSafeInteger(delta.viewRevision) || delta.viewRevision < 0
+      || (delta.observationRevision !== undefined
+        && (!Number.isSafeInteger(delta.observationRevision) || delta.observationRevision < 0))
+      || (origin === 'snapshot' && !repair)
+      || (!reset && this.observationScope !== undefined && this.observationScope !== scope)) {
+      return { status: 'resync_required', reason: 'invalid_delta', receivedTransitionRevision: delta.transitionRevision };
+    }
+    if (!reset && this.transitionRevision !== undefined
+      && (delta.transitionRevision < this.transitionRevision
+        || (!adoptingSnapshot && delta.transitionRevision === this.transitionRevision
+          && (delta.observationRevision === undefined || this.observationRevision === undefined
+            || delta.observationRevision <= this.observationRevision)))) {
       return {
-        status: 'ignored',
-        view: structuredClone(this.predicted ?? this.authoritative!),
+        status: 'ignored', view: this.view()!,
         transitionRevision: this.transitionRevision,
         viewRevision: this.authoritativeViewRevision!,
       };
     }
-    if (origin !== 'snapshot'
+    if (!reset && this.observationRevision !== undefined && delta.observationRevision === undefined) {
+      return {
+        status: 'resync_required', reason: 'observation_gap',
+        expectedObservationRevision: this.observationRevision + 1,
+        receivedTransitionRevision: delta.transitionRevision,
+      };
+    }
+    if (!reset && !repair && delta.observationRevision !== undefined) {
+      if (this.observationRevision === undefined) {
+        return { status: 'resync_required', reason: 'missing_base', receivedTransitionRevision: delta.transitionRevision };
+      }
+      if (delta.observationRevision !== this.observationRevision + 1) {
+        return {
+          status: 'resync_required', reason: 'observation_gap',
+          expectedObservationRevision: this.observationRevision + 1,
+          receivedTransitionRevision: delta.transitionRevision,
+        };
+      }
+    }
+    if (!reset && !repair && delta.observationRevision === undefined
       && this.transitionRevision !== undefined
       && delta.transitionRevision !== this.transitionRevision + 1) {
       return {
-        status: 'resync_required',
-        reason: 'transition_gap',
+        status: 'resync_required', reason: 'transition_gap',
         expectedTransitionRevision: this.transitionRevision + 1,
         receivedTransitionRevision: delta.transitionRevision,
       };
     }
+    if (!reset && this.authoritativeViewRevision !== undefined
+      && origin !== 'snapshot' && origin !== 'interest'
+      && (delta.viewRevision < this.authoritativeViewRevision
+        || delta.viewRevision > this.authoritativeViewRevision + 1
+        || (delta.body.kind === 'patch' && delta.viewRevision !== this.authoritativeViewRevision + 1))) {
+      return { status: 'resync_required', reason: 'view_gap', receivedTransitionRevision: delta.transitionRevision };
+    }
     if (this.authoritative === undefined && delta.body.kind !== 'snapshot') {
-      return {
-        status: 'resync_required',
-        reason: 'missing_base',
-        receivedTransitionRevision: delta.transitionRevision,
-      };
+      return { status: 'resync_required', reason: 'missing_base', receivedTransitionRevision: delta.transitionRevision };
     }
     let nextAuthoritative: TView;
     try {
-      nextAuthoritative = applyObservationDelta(this.authoritative, delta);
+      nextAuthoritative = applyObservationDelta(reset ? undefined : this.authoritative, delta);
     } catch {
-      return {
-        status: 'resync_required',
-        reason: 'invalid_delta',
-        receivedTransitionRevision: delta.transitionRevision,
-      };
+      return { status: 'resync_required', reason: 'invalid_delta', receivedTransitionRevision: delta.transitionRevision };
     }
     const settledKeys = new Set([
-      ...delta.acknowledgements,
-      ...delta.rejections,
+      ...delta.acknowledgements, ...delta.rejections,
     ].map(({ participantId, submissionId }) => receiptKey(participantId, submissionId)));
     const settled: string[] = [];
     const remaining = this.pendingSubmissions.filter((submission) => {
-      const wasSettled = settledKeys.has(receiptKey(
-        submission.participantId,
-        submission.submissionId,
-      ));
+      const wasSettled = reset || settledKeys.has(receiptKey(submission.participantId, submission.submissionId));
       if (wasSettled) settled.push(submission.submissionId);
       return !wasSettled;
     });
+    let nextPredicted: TView;
+    const runtime = this.options.mutable;
+    if (runtime) {
+      const previous = runtime.capture();
+      let nextBase: { snapshot: TSnapshot } | undefined;
+      try {
+        if (this.runtimeBase) runtime.restore(this.runtimeBase.snapshot);
+        runtime.applyAuthoritative(structuredClone(nextAuthoritative));
+        nextBase = { snapshot: runtime.capture() };
+        for (const submission of remaining) runtime.applyPending(structuredClone(submission));
+        nextPredicted = structuredClone(runtime.view());
+      } catch (error) {
+        runtime.restore(previous);
+        if (nextBase) runtime.release?.(nextBase.snapshot);
+        throw error;
+      } finally {
+        runtime.release?.(previous);
+      }
+      if (this.runtimeBase) runtime.release?.(this.runtimeBase.snapshot);
+      this.runtimeBase = nextBase;
+    } else {
+      nextPredicted = structuredClone(nextAuthoritative);
+      for (const submission of remaining) {
+        nextPredicted = structuredClone(this.options.applyPending!(
+          structuredClone(nextPredicted), structuredClone(submission),
+        ));
+      }
+    }
     this.pendingSubmissions.splice(0, this.pendingSubmissions.length, ...remaining);
-    this.authoritative = structuredClone(nextAuthoritative);
+    this.authoritative = nextAuthoritative;
+    this.predicted = nextPredicted;
     this.transitionRevision = delta.transitionRevision;
     this.authoritativeViewRevision = delta.viewRevision;
-    this.predicted = structuredClone(nextAuthoritative);
-    const reapplied: string[] = [];
-    for (const submission of this.pendingSubmissions) {
-      this.predicted = structuredClone(this.options.applyPending(
-        structuredClone(this.predicted),
-        structuredClone(submission),
-      ));
-      reapplied.push(submission.submissionId);
-    }
+    this.observationRevision = delta.observationRevision;
+    this.observationScope = scope;
     return {
-      status: 'applied',
-      view: structuredClone(this.predicted),
-      transitionRevision: delta.transitionRevision,
-      viewRevision: delta.viewRevision,
-      settled,
-      reapplied,
-      rolledBack: settled.length > 0 || reapplied.length > 0,
+      status: 'applied', view: structuredClone(nextPredicted),
+      transitionRevision: delta.transitionRevision, viewRevision: delta.viewRevision,
+      settled, reapplied: remaining.map(({ submissionId }) => submissionId),
+      rolledBack: settled.length > 0 || remaining.length > 0,
     };
   }
+
+  get transitionWatermark(): number { return this.transitionRevision ?? -1; }
 
   pending(): readonly PredictionSubmission<TCommand>[] {
     return deepFreeze(structuredClone(this.pendingSubmissions));
   }
 
   view(): TView | undefined {
-    return this.predicted === undefined ? undefined : structuredClone(this.predicted);
+    if (this.predicted === undefined) return undefined;
+    return structuredClone(this.options.mutable?.view() ?? this.predicted);
+  }
+
+  /** Restore the authoritative runtime and release snapshots when detaching. */
+  dispose(): void {
+    if (this.runtimeBase) {
+      this.options.mutable?.restore(this.runtimeBase.snapshot);
+      this.options.mutable?.release?.(this.runtimeBase.snapshot);
+    }
+    this.runtimeBase = undefined;
+    this.authoritative = undefined;
+    this.predicted = undefined;
+    this.transitionRevision = undefined;
+    this.authoritativeViewRevision = undefined;
+    this.observationRevision = undefined;
+    this.observationScope = undefined;
+    this.pendingSubmissions.length = 0;
   }
 }
 
@@ -1265,6 +1521,7 @@ export function sessionHeaderFor<
 ): SessionHeader<TLevel> {
   return {
     sessionId: options.sessionId,
+    ...(options.applyHostControlTransition === undefined ? {} : { hostControl: 'gaos.host-control.v1' as const }),
     game: structuredClone(options.game),
     levelId: options.levelId,
     ...(options.levelVersion === undefined ? {} : { levelVersion: options.levelVersion }),
@@ -1342,6 +1599,10 @@ class SessionKernelImpl<
     if (options.applyControlTransition !== undefined
       && typeof options.applyControlTransition !== 'function') {
       throw new TypeError('applyControlTransition must be a function');
+    }
+    if (options.applyHostControlTransition !== undefined
+      && typeof options.applyHostControlTransition !== 'function') {
+      throw new TypeError('applyHostControlTransition must be a function');
     }
     const hasLegacyAdapter = typeof options.commandToAction === 'function';
     const hasClassifier = typeof options.classifyCommand === 'function';
@@ -1487,6 +1748,11 @@ class SessionKernelImpl<
       throw new TypeError('historyLookup must provide gameplay, interest, and salt lookups');
     }
     this.header = sessionHeaderFor(options);
+    // Loading old history must not silently grant a new control capability.
+    const recoveredHeader = checkpoint?.header ?? transcript?.header;
+    if (recoveredHeader !== undefined && recoveredHeader.hostControl === undefined) {
+      delete this.header.hostControl;
+    }
     if (checkpoint !== undefined) {
       this.restoreCheckpoint(checkpoint);
       if (transcript !== undefined) this.rehydrate(transcript);
@@ -1562,7 +1828,9 @@ class SessionKernelImpl<
       nextCommitmentIds: new Map(),
       seenSalts: new Map(),
       interestScopes,
+      observationRevisions: new Map(),
       controls: new Map(),
+      hostControls: new Map(),
       intentActions: new Map(),
     };
     if (transcript !== undefined) this.rehydrate(transcript);
@@ -1751,7 +2019,10 @@ class SessionKernelImpl<
       nextCommitmentIds: new Map(this.live.nextCommitmentIds),
       seenSalts: new Map(this.live.seenSalts),
       interestScopes: forkInterestScopes(this.live.interestScopes),
+      observationRevisions: this.live.observationRevisions === undefined
+        ? undefined : new Map(this.live.observationRevisions),
       controls: cloneMapValues(this.live.controls),
+      hostControls: cloneMapValues(this.live.hostControls),
       intentActions: cloneMapValues(this.live.intentActions),
     };
     this.draftForks.set(draft, reducerState);
@@ -1802,6 +2073,11 @@ class SessionKernelImpl<
     });
     if (!noop) {
       draft.transitionRevision = nextRevision;
+      for (const delta of deltas) {
+        const key = interestScopeKey(delta.seat, delta.scopeId ?? delta.seat);
+        const revision = this.advanceObservationRevision(draft, key);
+        if (revision !== undefined) delta.observationRevision = revision;
+      }
       draft.events.push(...events);
       draft.rejectionHistory.push(...events.flatMap((event) => (
         event.kind === 'rejection'
@@ -1839,6 +2115,17 @@ class SessionKernelImpl<
       result: published.result,
       [preparedTransition]: state as PreparedState<unknown, JsonValue, unknown>,
     });
+  }
+
+  private advanceObservationRevision(
+    state: KernelState<TState, TCommand, TView>,
+    scopeKey: string,
+  ): number | undefined {
+    if (state.observationRevisions === undefined) return undefined;
+    const revision = (state.observationRevisions.get(scopeKey) ?? 0) + 1;
+    if (!Number.isSafeInteger(revision)) throw new RangeError('observation revision exhausted');
+    state.observationRevisions.set(scopeKey, revision);
+    return revision;
   }
 
   private preparedState(
@@ -2916,6 +3203,23 @@ class SessionKernelImpl<
     if (!this.options.seats.includes(input.participantId)) {
       throw new SessionConflictError('control transition names an unknown participant');
     }
+    return this.prepareControl({ kind: 'seat', input }) as Prepared<ControlTransitionReceipt, TView>;
+  }
+
+  prepareHostControlTransition(input: HostControlTransitionInput): Prepared<HostControlTransitionReceipt, TView> {
+    if (this.options.applyHostControlTransition === undefined || this.header.hostControl !== 'gaos.host-control.v1') {
+      throw new SessionConflictError('session has no host-control capability; create a new session to enable it');
+    }
+    if (!isObjectRecord(input) || typeof input.actorId !== 'string' || !input.actorId.trim()) {
+      throw new TypeError('host control actorId must be a non-empty string');
+    }
+    return this.prepareControl({ kind: 'host', input }) as Prepared<HostControlTransitionReceipt, TView>;
+  }
+
+  private prepareControl(actor: { kind: 'seat'; input: ControlTransitionInput } | { kind: 'host'; input: HostControlTransitionInput }):
+    Prepared<ControlTransitionReceipt | HostControlTransitionReceipt, TView> {
+    const { input } = actor;
+    const identity = actor.kind === 'host' ? { actorId: actor.input.actorId } : { participantId: actor.input.participantId };
     if (typeof input.controlId !== 'string' || !input.controlId.trim()) {
       throw new TypeError('controlId must be a non-empty string');
     }
@@ -2927,28 +3231,32 @@ class SessionKernelImpl<
         error instanceof Error ? error.message : 'control must contain plain JSON',
       );
     }
-    const key = receiptKey(input.participantId, input.controlId);
-    if (this.live.receipts.has(key)
+    const key = actor.kind === 'host'
+      ? hostControlKey(actor.input.actorId, input.controlId)
+      : receiptKey(actor.input.participantId, input.controlId);
+    if (actor.kind === 'seat' && (this.live.receipts.has(key)
       || this.historicalSubmissionKeys.has(key)
-      || this.historyLookup?.gameplaySubmission(input.participantId, input.controlId)) {
+      || this.historyLookup?.gameplaySubmission(actor.input.participantId, input.controlId))) {
       throw new SessionConflictError(
         'controlId was previously used by a command submission',
       );
     }
-    const existing = this.live.controls.get(key);
+    const existing = (actor.kind === 'host' ? this.live.hostControls : this.live.controls).get(key);
     const durableCanonical = existing?.canonicalControl
-      ?? this.historyLookup?.controlTransition?.(input.participantId, input.controlId);
+      ?? (actor.kind === 'host'
+        ? this.historyLookup?.hostControlTransition?.(actor.input.actorId, input.controlId)
+        : this.historyLookup?.controlTransition?.(actor.input.participantId, input.controlId));
     if (durableCanonical !== undefined) {
       if (durableCanonical !== canonicalControl) {
         throw new SessionConflictError(
           'controlId was reused with different canonical content',
         );
       }
-      const receipt: ControlTransitionReceipt = existing
+      const receipt: ControlTransitionReceipt | HostControlTransitionReceipt = existing
         ? { ...existing.receipt, status: 'duplicate' }
         : {
           status: 'duplicate',
-          participantId: input.participantId,
+          ...identity,
           controlId: input.controlId,
           transitionRevision: this.live.transitionRevision,
           cursor: this.live.cursor,
@@ -2967,17 +3275,10 @@ class SessionKernelImpl<
     }
     const draft = this.forkLive();
     try {
-      draft.reducerState = this.options.applyControlTransition(
-        draft.reducerState,
-        structuredClone(input.control),
-        {
-          sessionId: this.options.sessionId,
-          participantId: input.participantId,
-          controlId: input.controlId,
-          cursor: draft.cursor,
-          tick: draft.tick,
-        },
-      );
+      const context = { sessionId: this.options.sessionId, controlId: input.controlId, cursor: draft.cursor, tick: draft.tick };
+      draft.reducerState = actor.kind === 'host'
+        ? this.options.applyHostControlTransition!(draft.reducerState, structuredClone(input.control), { ...context, actorId: actor.input.actorId })
+        : this.options.applyControlTransition!(draft.reducerState, structuredClone(input.control), { ...context, participantId: actor.input.participantId });
       const fullView = this.sessionView(draft.reducerState);
       this.validatedParticipantsForView(fullView);
       const deltas: ObservationDelta<TView>[] = [];
@@ -3022,31 +3323,37 @@ class SessionKernelImpl<
           scope.patchBackoffWindow = encoded.patchBackoffWindow;
         }
       }
-      const receipt: ControlTransitionReceipt = {
+      const receipt: ControlTransitionReceipt | HostControlTransitionReceipt = {
         status: 'accepted',
-        participantId: input.participantId,
+        ...identity,
         controlId: input.controlId,
         transitionRevision: draft.transitionRevision + 1,
         cursor: draft.cursor,
         tick: draft.tick,
       };
-      draft.controls.set(key, {
-        canonicalControl,
-        receipt: structuredClone(receipt),
-      });
-      return this.makePrepared(draft, [{
-        kind: 'control-transition',
+      if ('actorId' in receipt) draft.hostControls.set(key, { canonicalControl, receipt: structuredClone(receipt) });
+      else draft.controls.set(key, { canonicalControl, receipt: structuredClone(receipt) });
+      const event = {
         tick: draft.tick,
         cursor: draft.cursor,
-        participantId: input.participantId,
         controlId: input.controlId,
         control: structuredClone(input.control),
         canonicalControl,
-      }], deltas, receipt);
+        result: this.controlReplayResult(draft.reducerState),
+      };
+      return this.makePrepared(draft, [actor.kind === 'host'
+        ? { ...event, kind: 'host-control-transition', actorId: actor.input.actorId }
+        : { ...event, kind: 'control-transition', participantId: actor.input.participantId }], deltas, receipt);
     } catch (error) {
       this.discardDraft(draft);
       throw error;
     }
+  }
+
+  private controlReplayResult(state: TState): Extract<SessionEvent, { kind: 'resolution' }>['result'] {
+    const view = this.options.reducer.replayMetrics === undefined
+      ? this.options.reducer.view(state) : this.sessionView(state);
+    return { status: view.status, stars: view.stars ?? null, actionsUsed: this.replayMetrics(state, view).actionsUsed };
   }
 
   private prepareInteraction(
@@ -3468,6 +3775,9 @@ class SessionKernelImpl<
         : {}),
       transitionRevision: this.live.transitionRevision,
       viewRevision: this.viewRevision(seat),
+      ...(this.live.observationRevisions === undefined ? {} : {
+        observationRevision: this.live.observationRevisions.get(interestScopeKey(seat, scopeId)) ?? 0,
+      }),
       tick: this.live.tick,
       codec: 'v2',
       origin: 'snapshot',
@@ -3538,11 +3848,19 @@ class SessionKernelImpl<
           patchBackoffRemaining: scope.patchBackoffRemaining,
           patchBackoffWindow: scope.patchBackoffWindow,
         })),
+        ...(this.live.observationRevisions === undefined ? {} : {
+          observationRevisions: sortedEntries(this.live.observationRevisions),
+        }),
         controls: sortedEntries(this.live.controls).map(([key, control]) => ({
           key,
           canonicalControl: control.canonicalControl,
           receipt: structuredClone(control.receipt),
         })),
+        ...(this.header.hostControl === undefined ? {} : {
+          hostControls: sortedEntries(this.live.hostControls).map(([key, control]) => ({
+            key, canonicalControl: control.canonicalControl, receipt: structuredClone(control.receipt),
+          })),
+        }),
         intentActions: sortedEntries(this.live.intentActions).map(([key, action]) => [
           key,
           structuredClone(action),
@@ -3592,12 +3910,16 @@ class SessionKernelImpl<
         'compaction after control transitions requires historyLookup.controlTransition',
       );
     }
+    if (this.live.hostControls.size > 0 && this.historyLookup.hostControlTransition === undefined) {
+      throw new TypeError('compaction after host controls requires historyLookup.hostControlTransition');
+    }
     this.live.events = [];
     this.live.rejectionHistory = [];
     this.live.expiredReceiptKeys.clear();
     this.historicalSubmissionKeys.clear();
     this.historicalInterestCommands.clear();
     this.live.controls.clear();
+    this.live.hostControls.clear();
     this.live.seenSalts.clear();
     for (const [key, commitment] of this.live.commitments) {
       if (commitment.revealed) this.live.commitments.delete(key);
@@ -3613,7 +3935,7 @@ class SessionKernelImpl<
     return structuredClone(this.header);
   }
 
-  liveTranscript(): SessionTranscript {
+  liveTranscript(): SessionTranscript<TLevel> {
     return {
       header: structuredClone(this.header),
       events: structuredClone(this.live.events),
@@ -3686,13 +4008,14 @@ class SessionKernelImpl<
       || !Array.isArray(protocol.seenSalts)
       || !Array.isArray(protocol.interests)
       || (protocol.controls !== undefined && !Array.isArray(protocol.controls))
+      || (protocol.hostControls !== undefined && (!Array.isArray(protocol.hostControls) || this.header.hostControl === undefined))
       || (protocol.intentActions !== undefined && !Array.isArray(protocol.intentActions))
       || !Array.isArray(protocol.rejections)
       || !Array.isArray(protocol.historicalSubmissionKeys)
       || !Array.isArray(protocol.historicalInterestCommands)) {
       throw new TypeError('checkpoint protocol payload is invalid');
     }
-    for (const control of protocol.controls ?? []) {
+    for (const control of [...(protocol.controls ?? []), ...(protocol.hostControls ?? [])]) {
       const receipt = control?.receipt;
       let canonical = '';
       try {
@@ -3706,10 +4029,14 @@ class SessionKernelImpl<
         || canonical !== control.canonicalControl
         || !isObjectRecord(receipt)
         || receipt.status !== 'accepted'
-        || !this.options.seats.includes(receipt.participantId)
+        || ('actorId' in receipt
+          ? typeof receipt.actorId !== 'string' || !receipt.actorId.trim() || this.header.hostControl === undefined
+          : !this.options.seats.includes(receipt.participantId))
         || typeof receipt.controlId !== 'string'
         || !receipt.controlId
-        || control.key !== receiptKey(receipt.participantId, receipt.controlId)
+        || control.key !== ('actorId' in receipt
+          ? hostControlKey(receipt.actorId as string, receipt.controlId)
+          : receiptKey(receipt.participantId, receipt.controlId))
         || !Number.isSafeInteger(receipt.transitionRevision)
         || receipt.transitionRevision < 1
         || receipt.transitionRevision > watermark.transitionRevision
@@ -3808,6 +4135,23 @@ class SessionKernelImpl<
         receipt: structuredClone(control.receipt),
       },
     ]));
+    if ((protocol.controls ?? []).some((control) => 'actorId' in control.receipt)
+      || (protocol.hostControls ?? []).some((control) => !('actorId' in control.receipt))) {
+      throw new TypeError('checkpoint control identity is in the wrong namespace');
+    }
+    const hostControls = new Map((protocol.hostControls ?? []).map((control) => [
+      control.key, { canonicalControl: control.canonicalControl, receipt: structuredClone(control.receipt) },
+    ]));
+    if (hostControls.size !== (protocol.hostControls ?? []).length) throw new TypeError('checkpoint repeats a host control identity');
+    const observationRevisions = protocol.observationRevisions === undefined
+      ? undefined : new Map(protocol.observationRevisions);
+    if (observationRevisions !== undefined
+      && (observationRevisions.size !== protocol.observationRevisions!.length
+        || [...observationRevisions].some(([key, revision]) => (
+          !interestScopes.has(key) || !Number.isSafeInteger(revision) || revision < 0
+        )))) {
+      throw new TypeError('checkpoint observation counters are invalid');
+    }
     const intentActions = new Map(
       (protocol.intentActions ?? []).map(([key, action]) => [
         key,
@@ -3823,6 +4167,7 @@ class SessionKernelImpl<
       lastCheckpointTick: watermark.lastCheckpointTick,
       events: [],
       rejectionHistory: structuredClone(protocol.rejections),
+      observationRevisions,
       receipts,
       expiredReceiptKeys: new Set(protocol.expiredReceiptKeys),
       views,
@@ -3833,6 +4178,7 @@ class SessionKernelImpl<
       seenSalts,
       interestScopes,
       controls,
+      hostControls,
       intentActions,
     };
     this.historicalSubmissionKeys.clear();
@@ -4069,13 +4415,17 @@ class SessionKernelImpl<
             patchBackoffWindow: this.observationCodec.patchBackoffTicks,
           },
         );
-      } else if (event.kind === 'control-transition') {
-        if (this.options.applyControlTransition === undefined) {
+      } else if (event.kind === 'control-transition' || event.kind === 'host-control-transition') {
+        if (event.kind === 'host-control-transition'
+          ? this.options.applyHostControlTransition === undefined || this.header.hostControl === undefined
+          : this.options.applyControlTransition === undefined) {
           throw new TypeError(
             'transcript contains a control transition but options have no control reducer',
           );
         }
-        if (!this.options.seats.includes(event.participantId)
+        if ((event.kind === 'host-control-transition'
+          ? typeof event.actorId !== 'string' || !event.actorId.trim()
+          : !this.options.seats.includes(event.participantId))
           || typeof event.controlId !== 'string'
           || !event.controlId
           || event.cursor !== this.live.cursor
@@ -4083,23 +4433,25 @@ class SessionKernelImpl<
           || canonicalJson(event.control) !== event.canonicalControl) {
           throw new TypeError('transcript contains an invalid control transition');
         }
-        const key = receiptKey(event.participantId, event.controlId);
-        if (this.live.controls.has(key)) {
+        const key = event.kind === 'host-control-transition'
+          ? hostControlKey(event.actorId, event.controlId)
+          : receiptKey(event.participantId, event.controlId);
+        if ((event.kind === 'host-control-transition' ? this.live.hostControls : this.live.controls).has(key)) {
           throw new TypeError('transcript reuses a control transition id');
         }
-        this.live.reducerState = this.options.applyControlTransition(
-          this.live.reducerState,
-          structuredClone(event.control),
-          {
-            sessionId: this.options.sessionId,
-            participantId: event.participantId,
-            controlId: event.controlId,
-            cursor: event.cursor,
-            tick: event.tick,
-          },
-        );
+        if (this.sessionView(this.live.reducerState).status !== 'playing') {
+          throw new TypeError('transcript contains a control transition after terminal state');
+        }
+        const context = { sessionId: this.options.sessionId, controlId: event.controlId, cursor: event.cursor, tick: event.tick };
+        this.live.reducerState = event.kind === 'host-control-transition'
+          ? this.options.applyHostControlTransition!(this.live.reducerState, structuredClone(event.control), { ...context, actorId: event.actorId })
+          : this.options.applyControlTransition!(this.live.reducerState, structuredClone(event.control), { ...context, participantId: event.participantId });
         const fullView = this.sessionView(this.live.reducerState);
         this.validatedParticipantsForView(fullView);
+        if ((event.kind === 'host-control-transition' && event.result === undefined)
+          || (event.result !== undefined && canonicalJson(event.result) !== canonicalJson(this.controlReplayResult(this.live.reducerState)))) {
+          throw new TypeError('control transition result does not match recovered state');
+        }
         for (const seat of this.options.seats) {
           const seatView = this.viewFor(this.live.reducerState, seat);
           this.live.views.set(seat, seatView);
@@ -4121,16 +4473,12 @@ class SessionKernelImpl<
             scope.canonical = scoped.canonical;
           }
         }
-        this.live.controls.set(key, {
-          canonicalControl: event.canonicalControl,
-          receipt: {
-            status: 'accepted',
-            participantId: event.participantId,
-            controlId: event.controlId,
-            transitionRevision: event.transitionRevision,
-            cursor: event.cursor,
-            tick: event.tick,
-          },
+        const receipt = { status: 'accepted' as const, controlId: event.controlId, transitionRevision: event.transitionRevision, cursor: event.cursor, tick: event.tick };
+        if (event.kind === 'host-control-transition') this.live.hostControls.set(key, {
+          canonicalControl: event.canonicalControl, receipt: { ...receipt, actorId: event.actorId },
+        });
+        else this.live.controls.set(key, {
+          canonicalControl: event.canonicalControl, receipt: { ...receipt, participantId: event.participantId },
         });
       } else if (event.kind === 'resolution') {
         for (const { participantId, action } of event.inputs) {
@@ -4248,6 +4596,12 @@ class SessionKernelImpl<
         }
         this.live.lastCheckpointTick = event.tick;
       }
+      if (event.kind === 'interest') {
+        this.advanceObservationRevision(this.live, interestScopeKey(event.participantId, event.scopeId));
+      } else if (event.kind === 'resolution' || event.kind === 'rejection'
+        || event.kind === 'interaction' || event.kind === 'control-transition' || event.kind === 'host-control-transition') {
+        for (const key of this.live.interestScopes.keys()) this.advanceObservationRevision(this.live, key);
+      }
       this.live.transitionRevision = Math.max(
         this.live.transitionRevision,
         event.transitionRevision,
@@ -4282,12 +4636,16 @@ export function rehydrateKernel<
   if (!Array.isArray(transcript) && !isObjectRecord(transcript)) {
     throw new TypeError('transcript must be an object or an event array');
   }
-  return new SessionKernelImpl(
-    options,
-    Array.isArray(transcript)
-      ? { header: sessionHeaderFor(options), events: transcript }
-      : transcript as SessionTranscript<TLevel>,
-  );
+  if (Array.isArray(transcript) && transcript.some((event) => event.kind === 'host-control-transition')) {
+    throw new TypeError('host controls require a complete transcript with its durable capability header');
+  }
+  let recovered = transcript as SessionTranscript<TLevel>;
+  if (Array.isArray(transcript)) {
+    const legacyHeader = sessionHeaderFor(options);
+    delete legacyHeader.hostControl;
+    recovered = { header: legacyHeader, events: transcript };
+  }
+  return new SessionKernelImpl(options, recovered);
 }
 
 /** Restore live state from a durable checkpoint and its contiguous event tail. */
@@ -4446,7 +4804,7 @@ function validateTimeoutAudit(
   }
 }
 
-/** Purely project a terminal live transcript into portable replay v1.1 or v1.2. */
+/** Project a terminal live transcript without omitting reducer-backed transitions. */
 export function finalizeReplay<TLevel>(
   transcript: SessionTranscript<TLevel>,
   options: FinalizeOptions,
@@ -4461,8 +4819,12 @@ export function finalizeReplay<TLevel>(
   const resolutions = transcript.events.filter(
     (event): event is Extract<SessionEvent, { kind: 'resolution' }> => event.kind === 'resolution',
   );
-  const terminal = resolutions.at(-1);
-  if (!terminal || terminal.result.status === 'playing') {
+  const terminal = transcript.events.filter((event) => event.kind === 'resolution'
+    || event.kind === 'control-transition' || event.kind === 'host-control-transition' || event.kind === 'interaction').at(-1);
+  if (terminal && (!('result' in terminal) || !terminal.result)) {
+    throw new SessionAdvanceError('terminal', 'the final state-changing event lacks result metadata; historical state cannot be inferred from an earlier resolution');
+  }
+  if (!terminal || !('result' in terminal) || !terminal.result || terminal.result.status === 'playing') {
     throw new SessionAdvanceError('terminal', 'only a terminal transcript can be finalized');
   }
   const records: ReplayRecord[] = [];
@@ -4534,6 +4896,17 @@ export function finalizeReplay<TLevel>(
           ? { hostTime: event.hostTime }
           : {}),
       });
+    } else if (event.kind === 'control-transition' || event.kind === 'host-control-transition') {
+      const control = {
+        n: records.length, levelIndex: 0,
+        tick: event.tick, cursor: event.cursor,
+        controlId: event.controlId, control: structuredClone(event.control), canonicalControl: event.canonicalControl,
+        ...(event.result === undefined ? {} : { result: structuredClone(event.result) }),
+        ...(options.includeHostTime && event.hostTime !== undefined ? { hostTime: event.hostTime } : {}),
+      };
+      records.push(event.kind === 'host-control-transition'
+        ? { ...control, kind: 'host-control-transition', actorId: event.actorId, result: structuredClone(event.result) }
+        : { ...control, kind: 'control-transition', participantId: event.participantId });
     } else if (event.kind === 'interaction') {
       records.push({
         kind: 'interaction',

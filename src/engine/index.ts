@@ -94,6 +94,16 @@ export {
   seededPermutation,
 } from './random.js';
 export {
+  defineDie,
+  rollDie,
+  standardDie,
+  type DieDefinition,
+  type DieFace,
+  type DieRollResult,
+  type DieValue,
+  type StandardDieSides,
+} from './dice.js';
+export {
   DMATH_ALGORITHM,
   DMATH_CONSTANTS,
   STATE_MATH,
@@ -246,7 +256,15 @@ export {
   GAOS_REPLAY_SIGNED_FORMAT_VERSION,
   GAOS_REPLAY_UNSIGNED_FORMAT_VERSION,
   GAOS_REPLAY_FORMAT_VERSION,
+  GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION,
   GAOS_REPLAY_INTERACTION_FORMAT_VERSION,
+  GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION,
+  GAOS_REPLAY_CONTROL_FORMAT_VERSION,
+  createReplayLevelCursor,
+  type ReplayControlTransition,
+  type ReplayHostControlTransition,
+  type ReplayLevelStep,
+  type ReplayLevelCompletion,
   GAOS_REPLAY_MANIFEST_FORMAT,
   GAOS_REPLAY_MIME,
   GAOS_TIMEOUT_POLICY_REF,
@@ -285,6 +303,8 @@ export {
   type ReplayLevelRecheck,
   type ReplayLevelRecord,
   type ReplayLevelResult,
+  type ReplayPrefixResult,
+  type ReplayPrefixCompletion,
   type ReplayReducerContext,
   type ReplayReducerResolver,
   type ReplayRecord,
@@ -520,3 +540,13 @@ export {
   type MultiAgentTranscript,
   type MultiAgentTranscriptTick,
 } from './multi-agent-environment.js';
+
+export {
+  RollbackTimeline,
+  type RollbackInput,
+  type RollbackControl,
+  type RollbackRecord,
+  type RollbackCheckpoint,
+  type RollbackSubmissionResult,
+  type RollbackTimelineOptions,
+} from './rollback.js';

@@ -70,6 +70,11 @@ export interface PresentationCueClientOptions {
   apply(cue: PresentationCue): void | Promise<void>;
   interrupt?(): void | Promise<void>;
   state?: PresentationCueClientState;
+  /**
+   * Applied cue fingerprints kept for duplicate detection (default 1024). A redelivered cue
+   * older than this window reports `repair_required` (`stale_sequence`) instead of `duplicate`.
+   */
+  maxRememberedCues?: number;
 }
 
 function assertText(value: unknown, label: string): asserts value is string {
@@ -137,9 +142,15 @@ function copyCue(cue: PresentationCue): PresentationCue {
 /**
  * Host-side retained cue log. Persist `state()` in the hosting runtime and use
  * `resumeAfter()` to repair a presentation client after reconnect.
+ *
+ * Issuing and acknowledging are O(1): the log is held in mutable structures and
+ * only `state()` and `resumeAfter()` copy it.
  */
 export class PresentationCueHost {
-  private value: PresentationCueHostState;
+  private nextSequence: number;
+  private readonly retained: PresentationCue[];
+  private readonly retainedById = new Map<string, PresentationCue>();
+  private readonly acknowledgements = new Map<string, PresentationCueAcknowledgement>();
   private readonly maxRetainedCues: number;
 
   constructor(private readonly options: PresentationCueHostOptions) {
@@ -151,15 +162,11 @@ export class PresentationCueHost {
     if (!Number.isSafeInteger(this.maxRetainedCues) || this.maxRetainedCues < 1) {
       throw new RangeError('presentation cue maxRetainedCues must be positive');
     }
-    this.value = options.state === undefined
-      ? {
-        schema: PRESENTATION_CUE_SCHEMA,
-        sessionId: options.sessionId,
-        nextSequence: 1,
-        retainedCues: [],
-        acknowledgements: {},
-      }
-      : this.restore(options.state);
+    const state = options.state === undefined ? undefined : this.restore(options.state);
+    this.nextSequence = state?.nextSequence ?? 1;
+    this.retained = state ? [...state.retainedCues] : [];
+    for (const cue of this.retained) this.retainedById.set(cue.cueId, cue);
+    for (const [cueId, ack] of Object.entries(state?.acknowledgements ?? {})) this.acknowledgements.set(cueId, ack);
   }
 
   private restore(state: PresentationCueHostState): PresentationCueHostState {
@@ -206,33 +213,27 @@ export class PresentationCueHost {
     assertJsonValue(payload, 'presentation cue payload');
     const cueId = this.options.createId();
     assertText(cueId, 'created presentation cue id');
-    if (this.value.retainedCues.some((cue) => cue.cueId === cueId)
-      || this.value.acknowledgements[cueId] !== undefined) {
+    if (this.retainedById.has(cueId) || this.acknowledgements.has(cueId)) {
       throw new Error(`presentation cue id was reused: ${cueId}`);
     }
     const cue: PresentationCue = {
       schema: PRESENTATION_CUE_SCHEMA,
       sessionId: this.options.sessionId,
       cueId,
-      sequence: this.value.nextSequence,
+      sequence: this.nextSequence,
       type,
       priority: options.priority ?? 'normal',
       payload: structuredClone(payload),
     };
     assertCue(cue);
-    const retained = [...this.value.retainedCues, cue]
-      .slice(-this.maxRetainedCues)
-      .map(copyCue);
-    const retainedIds = new Set(retained.map(({ cueId: id }) => id));
-    this.value = {
-      ...this.value,
-      nextSequence: cue.sequence + 1,
-      retainedCues: retained,
-      acknowledgements: Object.fromEntries(
-        Object.entries(this.value.acknowledgements)
-          .filter(([id]) => retainedIds.has(id)),
-      ),
-    };
+    this.nextSequence = cue.sequence + 1;
+    this.retained.push(cue);
+    this.retainedById.set(cueId, cue);
+    while (this.retained.length > this.maxRetainedCues) {
+      const dropped = this.retained.shift()!;
+      this.retainedById.delete(dropped.cueId);
+      this.acknowledgements.delete(dropped.cueId);
+    }
     return copyCue(cue);
   }
 
@@ -241,79 +242,74 @@ export class PresentationCueHost {
     if (ack.sessionId !== this.options.sessionId) {
       throw new Error('presentation cue acknowledgement does not belong to host session');
     }
-    const cue = this.value.retainedCues.find(({ cueId }) => cueId === ack.cueId);
+    const cue = this.retainedById.get(ack.cueId);
     if (cue === undefined || cue.sequence !== ack.sequence) {
       throw new Error(`presentation cue acknowledgement is unknown: ${ack.cueId}`);
     }
-    const current = this.value.acknowledgements[ack.cueId];
-    if (current !== undefined) {
-      if (acknowledgementFingerprint(current) === acknowledgementFingerprint(ack)) {
-        return 'duplicate';
-      }
-      if (isSuccessfulAcknowledgement(current.status)) {
-        return 'duplicate';
-      }
-      this.value = {
-        ...this.value,
-        acknowledgements: {
-          ...this.value.acknowledgements,
-          [ack.cueId]: structuredClone(ack),
-        },
-      };
-      return 'recorded';
+    const current = this.acknowledgements.get(ack.cueId);
+    if (current !== undefined
+      && (acknowledgementFingerprint(current) === acknowledgementFingerprint(ack)
+        || isSuccessfulAcknowledgement(current.status))) {
+      return 'duplicate';
     }
-    this.value = {
-      ...this.value,
-      acknowledgements: {
-        ...this.value.acknowledgements,
-        [ack.cueId]: structuredClone(ack),
-      },
-    };
+    this.acknowledgements.set(ack.cueId, structuredClone(ack));
     return 'recorded';
   }
 
   resumeAfter(sequence: number): PresentationCueResume {
     assertSequence(sequence, 'presentation cue resume sequence');
-    const latestSequence = this.value.nextSequence - 1;
+    const latestSequence = this.nextSequence - 1;
     if (sequence > latestSequence) {
       throw new RangeError('presentation cue resume sequence exceeds issued cues');
     }
-    const earliestRetainedSequence = this.value.retainedCues[0]?.sequence
-      ?? this.value.nextSequence;
+    const earliestRetainedSequence = this.retained[0]?.sequence ?? this.nextSequence;
     if (sequence < earliestRetainedSequence - 1) {
       return { status: 'snapshot_required', earliestRetainedSequence, latestSequence };
     }
     return {
       status: 'replay',
-      cues: this.value.retainedCues
+      cues: this.retained
         .filter((cue) => cue.sequence > sequence)
         .map(copyCue),
     };
   }
 
   state(): PresentationCueHostState {
-    return structuredClone(this.value);
+    return structuredClone({
+      schema: PRESENTATION_CUE_SCHEMA,
+      sessionId: this.options.sessionId,
+      nextSequence: this.nextSequence,
+      retainedCues: this.retained,
+      acknowledgements: Object.fromEntries(this.acknowledgements),
+    });
   }
 }
 
-/** Presentation-side ordered, idempotent cue application state machine. */
+/**
+ * Presentation-side ordered, idempotent cue application state machine. Receiving is O(1) in
+ * the number of cues applied: fingerprints are kept for the last `maxRememberedCues` only.
+ */
 export class PresentationCueClient {
-  private value: PresentationCueClientState;
+  private status: PresentationCueClientState['status'];
+  private lastAppliedSequence: number;
+  private readonly fingerprints = new Map<string, string>();
+  private readonly maxRememberedCues: number;
 
   constructor(private readonly options: PresentationCueClientOptions) {
     assertText(options?.sessionId, 'presentation cue client sessionId');
     if (typeof options.apply !== 'function') {
       throw new TypeError('presentation cue client requires apply');
     }
-    this.value = options.state === undefined
-      ? {
-        schema: PRESENTATION_CUE_SCHEMA,
-        sessionId: options.sessionId,
-        status: 'ready',
-        lastAppliedSequence: 0,
-        appliedCueFingerprints: {},
-      }
-      : this.restore(options.state);
+    this.maxRememberedCues = options.maxRememberedCues ?? 1024;
+    if (!Number.isSafeInteger(this.maxRememberedCues) || this.maxRememberedCues < 1) {
+      throw new RangeError('presentation cue maxRememberedCues must be positive');
+    }
+    const state = options.state === undefined ? undefined : this.restore(options.state);
+    this.status = state?.status ?? 'ready';
+    this.lastAppliedSequence = state?.lastAppliedSequence ?? 0;
+    for (const [cueId, fingerprint] of Object.entries(state?.appliedCueFingerprints ?? {})) {
+      this.remember(cueId, fingerprint);
+    }
   }
 
   private restore(state: PresentationCueClientState): PresentationCueClientState {
@@ -331,26 +327,33 @@ export class PresentationCueClient {
     return structuredClone(state);
   }
 
+  private remember(cueId: string, fingerprint: string): void {
+    this.fingerprints.set(cueId, fingerprint);
+    if (this.fingerprints.size > this.maxRememberedCues) {
+      this.fingerprints.delete(this.fingerprints.keys().next().value!);
+    }
+  }
+
   async receive(cue: PresentationCue): Promise<PresentationCueAcknowledgement> {
     assertCue(cue);
     if (cue.sessionId !== this.options.sessionId) {
       throw new Error('presentation cue does not belong to client session');
     }
     const fingerprint = cueFingerprint(cue);
-    const previous = this.value.appliedCueFingerprints[cue.cueId];
+    const previous = this.fingerprints.get(cue.cueId);
     if (previous !== undefined) {
       if (previous !== fingerprint) {
         throw new Error(`presentation cue identity was reused: ${cue.cueId}`);
       }
       return this.ack(cue, 'duplicate');
     }
-    const expected = this.value.lastAppliedSequence + 1;
-    if (cue.sequence <= this.value.lastAppliedSequence) {
-      this.value = { ...this.value, status: 'repair_required' };
+    const expected = this.lastAppliedSequence + 1;
+    if (cue.sequence <= this.lastAppliedSequence) {
+      this.status = 'repair_required';
       return this.ack(cue, 'repair_required', 'stale_sequence');
     }
     if (cue.priority !== 'emergency' && cue.sequence !== expected) {
-      this.value = { ...this.value, status: 'repair_required' };
+      this.status = 'repair_required';
       return this.ack(cue, 'repair_required', 'sequence_gap');
     }
     if (cue.priority === 'emergency' && this.options.interrupt !== undefined) {
@@ -359,22 +362,16 @@ export class PresentationCueClient {
     try {
       await this.options.apply(copyCue(cue));
     } catch (error) {
-      this.value = { ...this.value, status: 'repair_required' };
+      this.status = 'repair_required';
       return this.ack(
         cue,
         'rejected',
         error instanceof Error ? error.message : 'cue_apply_failed',
       );
     }
-    this.value = {
-      ...this.value,
-      status: 'ready',
-      lastAppliedSequence: cue.sequence,
-      appliedCueFingerprints: {
-        ...this.value.appliedCueFingerprints,
-        [cue.cueId]: fingerprint,
-      },
-    };
+    this.status = 'ready';
+    this.lastAppliedSequence = cue.sequence;
+    this.remember(cue.cueId, fingerprint);
     return this.ack(cue, 'applied');
   }
 
@@ -394,6 +391,12 @@ export class PresentationCueClient {
   }
 
   state(): PresentationCueClientState {
-    return structuredClone(this.value);
+    return {
+      schema: PRESENTATION_CUE_SCHEMA,
+      sessionId: this.options.sessionId,
+      status: this.status,
+      lastAppliedSequence: this.lastAppliedSequence,
+      appliedCueFingerprints: Object.fromEntries(this.fingerprints),
+    };
   }
 }

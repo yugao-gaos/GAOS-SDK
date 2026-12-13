@@ -242,6 +242,33 @@ def test_signed_v12_artifact_rechecks_cross_runtime_vectors() -> None:
             },
         },
     )["verdict"] == "trusted"
+    with_control = json.loads(json.dumps(artifact))
+    with_control["records"].append({
+        "kind": "control-transition", "n": len(with_control["records"]), "levelIndex": 0,
+        "tick": 3, "cursor": 3, "participantId": fixture["roster"][0]["id"],
+        "controlId": "unsigned-control", "control": {"kind": "end"},
+        "canonicalControl": '{"kind":"end"}',
+    })
+    controlled = verify_replay(with_control, lambda _: {
+        "ok": True, "problems": [],
+        "semantics": {"submissions": "verified", "timeouts": "not_applicable", "problems": []},
+    })
+    assert controlled["signatures"]["state"] == "signed"
+    assert controlled["verdict"] == "unverifiable"
+    assert "control provenance is unverifiable" in " ".join(controlled["diagnostics"])
+    host_controlled = json.loads(json.dumps(with_control))
+    host_controlled["header"]["formatVersion"] = "1.7"
+    host_record = host_controlled["records"][-1]
+    host_record["kind"] = "host-control-transition"
+    del host_record["participantId"]
+    host_record["actorId"] = "authenticated-admin"
+    host_record["result"] = {"status": "ended", "stars": None, "actionsUsed": 1}
+    host_checked = verify_replay(host_controlled, lambda _: {
+        "ok": True, "problems": [],
+        "semantics": {"submissions": "verified", "timeouts": "not_applicable", "problems": []},
+    })
+    assert host_checked["signatures"]["state"] == "signed"
+    assert host_checked["verdict"] == "unverifiable"
     assert verify_replay(
         artifact,
         lambda _: {

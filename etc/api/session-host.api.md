@@ -160,6 +160,31 @@ export interface HostConformanceScenario {
 }
 
 // @public (undocumented)
+interface HostControlTransitionInput {
+    actorId: string;
+    // (undocumented)
+    control: JsonValue;
+    // (undocumented)
+    controlId: string;
+}
+
+// @public (undocumented)
+interface HostControlTransitionReceipt {
+    // (undocumented)
+    actorId: string;
+    // (undocumented)
+    controlId: string;
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    status: 'accepted' | 'duplicate';
+    // (undocumented)
+    tick: number;
+    // (undocumented)
+    transitionRevision: number;
+}
+
+// @public (undocumented)
 interface IngestReceipt {
     // (undocumented)
     awaitingParticipants: readonly string[];
@@ -287,7 +312,9 @@ interface KernelCheckpoint<TLevel = unknown, TCommand extends JsonValue = JsonVa
         nextCommitmentIds: Array<[string, number]>;
         seenSalts: Array<[string, string]>;
         interests: KernelCheckpointInterest[];
+        observationRevisions?: Array<[string, number]>;
         controls?: KernelCheckpointControl[];
+        hostControls?: KernelCheckpointHostControl[];
         intentActions?: Array<[string, SubmittedAction]>;
         rejections: RetainedRejection[];
         historicalSubmissionKeys: string[];
@@ -318,6 +345,16 @@ interface KernelCheckpointControl {
     key: string;
     // (undocumented)
     receipt: ControlTransitionReceipt;
+}
+
+// @public (undocumented)
+interface KernelCheckpointHostControl {
+    // (undocumented)
+    canonicalControl: string;
+    // (undocumented)
+    key: string;
+    // (undocumented)
+    receipt: HostControlTransitionReceipt;
 }
 
 // @public (undocumented)
@@ -405,6 +442,7 @@ interface ObservationDelta<TView = TickView<unknown, unknown>> {
     interest?: {
         declaration: JsonValue;
     };
+    observationRevision?: number;
     origin?: 'resolution' | 'snapshot' | 'interest' | 'control' | 'interaction';
     rejections: readonly ObservationRejectionNotice[];
     scopeId?: string;
@@ -482,6 +520,9 @@ const PROTOCOL_VERSION: "1.0";
 // @public (undocumented)
 interface ProtocolExtensions extends JsonObject {
 }
+
+// @public (undocumented)
+const readMethods: readonly ["observe", "observeAll", "awaitingSeats", "cursor", "tick", "nextDeadline", "viewRevision", "snapshot", "checkpoint", "retentionFloor", "sessionHeader", "liveTranscript", "digest"];
 
 // @public
 interface ReplayGameRef {
@@ -609,6 +650,24 @@ type SessionEvent = (SessionEventBase & {
     controlId: string;
     control: JsonValue;
     canonicalControl: string;
+    result?: {
+        status: 'playing' | 'won' | 'failed' | 'ended';
+        stars: number | null;
+        actionsUsed: number;
+    };
+}) | (SessionEventBase & {
+    kind: 'host-control-transition';
+    tick: number;
+    cursor: number;
+    actorId: string;
+    controlId: string;
+    control: JsonValue;
+    canonicalControl: string;
+    result: {
+        status: 'playing' | 'won' | 'failed' | 'ended';
+        stars: number | null;
+        actionsUsed: number;
+    };
 }) | (SessionEventBase & {
     kind: 'interest';
     tick: number;
@@ -683,6 +742,7 @@ interface SessionHeader<TLevel = unknown> {
     };
     // (undocumented)
     game: ReplayGameRef;
+    hostControl?: 'gaos.host-control.v1';
     // (undocumented)
     level: TLevel;
     // (undocumented)
@@ -705,6 +765,17 @@ interface SessionHeader<TLevel = unknown> {
     timeoutPolicy?: JsonObject | ReplayTickTimeoutPolicy;
 }
 
+// @public
+export type SessionHostMaintenanceContext<TCommand extends JsonValue, TView, TLevel> = SessionHostReadContext<TCommand, TView, TLevel> & Pick<SessionKernel<TCommand, TView, TLevel>, 'compact'>;
+
+// @public (undocumented)
+export interface SessionHostPrepareOptions<TCommand extends JsonValue, TView, TLevel> {
+    beforePrepare?: (context: SessionHostReadContext<TCommand, TView, TLevel>) => void | Promise<void>;
+}
+
+// @public
+export type SessionHostReadContext<TCommand extends JsonValue, TView, TLevel> = Pick<SessionKernel<TCommand, TView, TLevel>, typeof readMethods[number]>;
+
 // @public (undocumented)
 interface SessionKernel<TCommand extends JsonValue, TView, TLevel = unknown> {
     // (undocumented)
@@ -722,7 +793,7 @@ interface SessionKernel<TCommand extends JsonValue, TView, TLevel = unknown> {
     // (undocumented)
     digest(): number;
     // (undocumented)
-    liveTranscript(): SessionTranscript;
+    liveTranscript(): SessionTranscript<TLevel>;
     // (undocumented)
     nextDeadline(): number | undefined;
     // (undocumented)
@@ -737,6 +808,8 @@ interface SessionKernel<TCommand extends JsonValue, TView, TLevel = unknown> {
     prepareControlTransition(input: ControlTransitionInput): Prepared<ControlTransitionReceipt, TView>;
     // (undocumented)
     prepareExtension(lane: string, record: JsonObject): Prepared<void, TView>;
+    // (undocumented)
+    prepareHostControlTransition(input: HostControlTransitionInput): Prepared<HostControlTransitionReceipt, TView>;
     // (undocumented)
     prepareIngest(submission: CommandSubmission<TCommand>): Prepared<IngestReceipt, TView>;
     // (undocumented)
@@ -767,15 +840,19 @@ export class SessionKernelHost<TCommand extends JsonValue, TView, TLevel = unkno
     // (undocumented)
     advance(target?: number): Promise<AdvanceSummary<TView>>;
     // (undocumented)
-    command(submission: Parameters<SessionKernel<TCommand, TView>['prepareCommand']>[0]): Promise<CommandReceipt>;
+    command(submission: Parameters<SessionKernel<TCommand, TView>['prepareCommand']>[0], options?: SessionHostPrepareOptions<TCommand, TView, TLevel>): Promise<CommandReceipt>;
     // (undocumented)
-    control(input: ControlTransitionInput): Promise<ControlTransitionReceipt>;
+    control(input: ControlTransitionInput, options?: SessionHostPrepareOptions<TCommand, TView, TLevel>): Promise<ControlTransitionReceipt>;
     // (undocumented)
     extension(lane: string, record: JsonObject): Promise<void>;
     // (undocumented)
-    ingest(submission: Parameters<SessionKernel<TCommand, TView>['prepareIngest']>[0]): Promise<IngestReceipt>;
+    hostControl(input: HostControlTransitionInput, options?: SessionHostPrepareOptions<TCommand, TView, TLevel>): Promise<HostControlTransitionReceipt>;
+    // (undocumented)
+    ingest(submission: Parameters<SessionKernel<TCommand, TView>['prepareIngest']>[0], options?: SessionHostPrepareOptions<TCommand, TView, TLevel>): Promise<IngestReceipt>;
+    inspect<TResult>(read: (context: SessionHostReadContext<TCommand, TView, TLevel>) => TResult): Promise<TResult>;
     // (undocumented)
     interest(submission: InterestSubmission): Promise<InterestReceipt>;
+    maintenance<TResult>(work: (context: SessionHostMaintenanceContext<TCommand, TView, TLevel>) => TResult | Promise<TResult>): Promise<TResult>;
     // (undocumented)
     pendingPublicationBatches(): number;
     // (undocumented)

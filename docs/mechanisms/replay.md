@@ -1,5 +1,12 @@
 # Portable replay and verification
 
+Replay v1.7 adds `host-control-transition` for authenticated non-player host
+principals. It preserves `actorId` separately from gameplay seats and requires
+result metrics. Supply `ReplaySemanticAdapter.applyHostControlTransition` to
+the same `createReplayLevelCursor` or `recheckReplayArtifact` path; no separate
+playback loop is needed. Seat control records remain valid in v1.6 and later.
+Host principal identities are recorded assertions, not signature evidence.
+
 `gaos.replay` v1 is the SDK-owned evidence envelope for a deterministic game
 session or ordered multi-level run. Arena, creator platforms, local
 evaluators, and third-party benchmark tools can exchange one self-identifying
@@ -17,6 +24,9 @@ A v1.3 stream retains those semantics and adds the terminal level result
 `ended` for sessions that complete without claiming a win or loss.
 A v1.4 stream additionally records reducer-backed `interaction` commands in
 their original order relative to resolutions and audit records.
+A v1.5 stream supports declared system actions outside the permutation.
+A v1.6 stream adds `control-transition` records, which call the historical
+`applyControlTransition` adapter without advancing the gameplay cursor.
 
 ```jsonl
 {"format":"gaos.replay","formatVersion":"1.0","game":{"adapter":{"id":"creator/demo/reducer","version":"commit:abc123"},"id":"creator/demo","version":"1.0.0"},"kind":"header","levels":[{"id":"intro","index":0,"level":{"goal":3},"result":{"actionsUsed":2,"stars":3,"status":"won"},"seed":2654435731}],"perm":[0,1],"seed":42,"seedPolicy":"gaos.run-level-seed.v1","sessionId":"run-42","totals":{"totalActionsUsed":2,"totalStars":3}}
@@ -36,8 +46,9 @@ artifact is suitable for hashing, signing, and object storage.
 The header pins everything shared tooling needs before reducer execution:
 
 - `format` and `formatVersion`: producers emit `1.3` for action/intent-only
-  sessions and `1.4` when ordered interactions are present; validators
-  continue to accept v1.0–v1.3 under their original rules;
+  sessions, `1.4` for interactions, `1.5` for used system actions, and `1.6`
+  for seat controls, `1.7` for host controls, and `1.8` for live prefixes;
+  validators retain the historical v1.0–v1.7 rules;
 - a stable game id/version and historical adapter id/version;
 - the run seed and either explicit seeds or
   `gaos.run-level-seed.v1` derivation;
@@ -71,6 +82,47 @@ defined only for a won run. Older format versions reject `ended`; no existing
 artifact is reinterpreted.
 
 ## Creating and transporting an artifact
+
+For playback, `createReplayLevelCursor(artifact, levelIndex, reducer, options)`
+exposes the exact ordered fold used by `recheckReplayArtifact`. Options accept
+the historical `semanticAdapter` and an optional caller-owned `initialState`.
+The reducer must be resolved from the recorded identity, with its declared
+math implementation configured just as it is for verification. The cursor
+copies the artifact before execution:
+
+```ts
+const cursor = createReplayLevelCursor(artifact, 0, historicalReducer, {
+  semanticAdapter: historicalAdapter,
+});
+let next = cursor.next();
+while (!next.done) {
+  render(next.value.state); // state is owned by this simulation; do not mutate it
+  next = cursor.next();
+}
+if (!next.value.check.ok) throw new Error(next.value.check.problems.join('; '));
+```
+
+Each yielded step includes its record, current gameplay cursor, and tick.
+Interactions and controls retain their own positions even at the same tick;
+audit records also remain ordered. Commitment/reveal verification shares the
+same accumulated state as full recheck. A rejected fold finishes with a failed
+check; it must not continue playback. These checks are computation facts, not
+an adoption verdict: call `recheckReplayArtifact` for signature and semantic
+evidence. A partial cursor does not claim a terminal result.
+
+To seek backward, discard the old cursor, restore the full initial state,
+then create another cursor with that state and advance to the desired record
+position. Never reuse a partly advanced state as a new cursor's initial state:
+its commitment ledger and cursor would describe a different history. This lets
+a mutable product keep one renderer-owned World without implementing another
+input, interaction, or control replay loop.
+
+Control records carry canonical JSON and optional result metadata from the
+kernel. They are not part of the gameplay submission signature chain. Even
+with valid signed gameplay, an artifact containing controls remains
+`unverifiable` with a control-provenance diagnostic. Canonical checks detect
+inconsistent bytes and replay detects inconsistent outcomes; neither proves
+who authored an otherwise self-consistent unsigned control.
 
 ```ts
 import {
@@ -368,3 +420,33 @@ instead of being accepted as a leaderboard result.
   </video>
   <figcaption>Zonoid Story Level 1: the same seed and solver-verified 19-action solution runs twice to completion, producing an identical final state.</figcaption>
 </figure>
+
+## Recording a live prefix
+
+A recording can stop while the game is still playing. Replay v1.8 represents this
+explicitly on the final level with `completion: { kind: 'prefix', tick, cursor }`
+and `result.status: 'playing'`. Supply the actual stars and action count. This
+closes the recording at its current open gameplay position, including any controls
+already applied at that position; it does not end the game or synthesize a control.
+An empty prefix serializes as a header-only JSONL document; its explicit completion
+preserves `records: []` when parsed, without a synthetic tick or control.
+Only the final level may be a prefix, and it must have a grouped `records` stream
+(which may be empty). Records may not exceed the declared completion position.
+Full recheck requires the resulting tick, cursor and metrics to match exactly.
+The result certifies only that recorded prefix, not an eventual game outcome.
+
+For a segment beginning after tick zero, pin the initial state and gameplay
+cursor in the level payload and provide
+`ReplaySemanticAdapter.initialPosition(state, level) => ({ tick, cursor })`.
+This receives the inner level payload, not its envelope. The historical adapter
+must derive this position from its pinned level/state, never from the first
+record. The default remains tick/cursor zero. Both playback and full recheck use
+the same position contract. Per-control results remain genuine reducer results,
+including `playing` after a control at the final open tick.
+
+`createReplayArtifact` selects v1.8 only for an explicit prefix. Ordinary host
+controls still emit v1.7 (`GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION`), and all older
+versions keep their historical rules. The TypeScript and Python parsers share a
+canonical v1.8 prefix fixture and version-gated schema. Python checks the wire
+contract; reducer execution and completion-position verification remain in the
+TypeScript engine.

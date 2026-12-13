@@ -195,6 +195,9 @@ export type ControlTransitionReducer<TState> = (state: TState, control: JsonValu
 export function createJsonPatch(previous: JsonValue, next: JsonValue): JsonPatchOperation[];
 
 // @public
+export function createMutableStateIsolation<TState, TSnapshot>(options: MutableStateIsolationOptions<TState, TSnapshot>): SessionStateIsolation<TState>;
+
+// @public
 export function createSessionKernel<TLevel, TState, TCommand extends JsonValue, TView extends SessionView>(options: SessionKernelOptions<TLevel, TState, TCommand, TView>): SessionKernel<TCommand, TView, TLevel>;
 
 // @public
@@ -249,6 +252,9 @@ export interface FinalizeRunOptions extends FinalizeOptions {
 export function finalizeRunReplay<TLevel>(transcripts: readonly SessionTranscript<TLevel>[], options: FinalizeRunOptions): ReplayArtifact<TLevel>;
 
 // @public
+const GAOS_REPLAY_CONTROL_FORMAT_VERSION: "1.6";
+
+// @public
 const GAOS_REPLAY_DERIVED_SEEDS: "gaos.run-level-seed.v1";
 
 // @public
@@ -258,7 +264,10 @@ const GAOS_REPLAY_ENDED_FORMAT_VERSION: "1.3";
 const GAOS_REPLAY_FORMAT_ID: "gaos.replay";
 
 // @public
-const GAOS_REPLAY_FORMAT_VERSION: "1.5";
+const GAOS_REPLAY_FORMAT_VERSION: "1.8";
+
+// @public
+const GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION: "1.7";
 
 // @public
 const GAOS_REPLAY_INTERACTION_FORMAT_VERSION: "1.4";
@@ -268,6 +277,9 @@ const GAOS_REPLAY_LEGACY_FORMAT_VERSION: "1.0";
 
 // @public
 const GAOS_REPLAY_SIGNED_FORMAT_VERSION: "1.2";
+
+// @public
+const GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION: "1.5";
 
 // @public
 const GAOS_REPLAY_UNSIGNED_FORMAT_VERSION: "1.1";
@@ -284,6 +296,48 @@ interface GridViewNamespace {
     // (undocumented)
     targetableCells?: readonly Cell[];
 }
+
+// @public (undocumented)
+export interface HostControlTransitionContext {
+    // (undocumented)
+    readonly actorId: string;
+    // (undocumented)
+    readonly controlId: string;
+    // (undocumented)
+    readonly cursor: number;
+    // (undocumented)
+    readonly sessionId: string;
+    // (undocumented)
+    readonly tick: number;
+}
+
+// @public (undocumented)
+export interface HostControlTransitionInput {
+    actorId: string;
+    // (undocumented)
+    control: JsonValue;
+    // (undocumented)
+    controlId: string;
+}
+
+// @public (undocumented)
+export interface HostControlTransitionReceipt {
+    // (undocumented)
+    actorId: string;
+    // (undocumented)
+    controlId: string;
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    status: 'accepted' | 'duplicate';
+    // (undocumented)
+    tick: number;
+    // (undocumented)
+    transitionRevision: number;
+}
+
+// @public (undocumented)
+export type HostControlTransitionReducer<TState> = (state: TState, control: JsonValue, context: HostControlTransitionContext) => TState;
 
 // @public (undocumented)
 export interface IngestReceipt {
@@ -444,7 +498,9 @@ export interface KernelCheckpoint<TLevel = unknown, TCommand extends JsonValue =
         nextCommitmentIds: Array<[string, number]>;
         seenSalts: Array<[string, string]>;
         interests: KernelCheckpointInterest[];
+        observationRevisions?: Array<[string, number]>;
         controls?: KernelCheckpointControl[];
+        hostControls?: KernelCheckpointHostControl[];
         intentActions?: Array<[string, SubmittedAction]>;
         rejections: RetainedRejection[];
         historicalSubmissionKeys: string[];
@@ -475,6 +531,16 @@ interface KernelCheckpointControl {
     key: string;
     // (undocumented)
     receipt: ControlTransitionReceipt;
+}
+
+// @public (undocumented)
+interface KernelCheckpointHostControl {
+    // (undocumented)
+    canonicalControl: string;
+    // (undocumented)
+    key: string;
+    // (undocumented)
+    receipt: HostControlTransitionReceipt;
 }
 
 // @public (undocumented)
@@ -537,6 +603,37 @@ interface LocationRef {
 }
 
 // @public (undocumented)
+export interface MutablePredictionAdapter<TCommand extends JsonValue, TView, TSnapshot> {
+    // (undocumented)
+    applyAuthoritative(view: TView): void;
+    // (undocumented)
+    applyPending(submission: PredictionSubmission<TCommand>): void;
+    capture(): TSnapshot;
+    release?(snapshot: TSnapshot): void;
+    // (undocumented)
+    restore(snapshot: TSnapshot): void;
+    // (undocumented)
+    view(): TView;
+}
+
+// @public (undocumented)
+export interface MutablePredictionSessionOptions<TCommand extends JsonValue, TView, TSnapshot> {
+    // (undocumented)
+    applyPending?: never;
+    // (undocumented)
+    initial?: PredictionSessionOptions<TCommand, TView>['initial'];
+    // (undocumented)
+    mutable: MutablePredictionAdapter<TCommand, TView, TSnapshot>;
+}
+
+// @public (undocumented)
+export interface MutableStateIsolationOptions<TState, TSnapshot> {
+    capture(state: TState): TSnapshot;
+    release?(snapshot: TSnapshot): void;
+    restore(state: TState, snapshot: TSnapshot): void;
+}
+
+// @public (undocumented)
 export interface ObservationAcknowledgement {
     // (undocumented)
     participantId: string;
@@ -574,6 +671,7 @@ export interface ObservationDelta<TView = TickView<unknown, unknown>> {
     interest?: {
         declaration: JsonValue;
     };
+    observationRevision?: number;
     origin?: 'resolution' | 'snapshot' | 'interest' | 'control' | 'interaction';
     rejections: readonly ObservationRejectionNotice[];
     scopeId?: string;
@@ -640,20 +738,26 @@ export type PredictionReconcileResult<TView> = {
     viewRevision: number;
 } | {
     status: 'resync_required';
-    reason: 'missing_base' | 'transition_gap' | 'invalid_delta';
+    reason: 'missing_base' | 'transition_gap' | 'observation_gap' | 'view_gap' | 'invalid_delta';
     expectedTransitionRevision?: number;
+    expectedObservationRevision?: number;
     receivedTransitionRevision: number;
 };
 
 // @public
-export class PredictionSession<TCommand extends JsonValue, TView> {
-    constructor(options: PredictionSessionOptions<TCommand, TView>);
+export class PredictionSession<TCommand extends JsonValue, TView, TSnapshot = unknown> {
+    constructor(options: PredictionSessionOptions<TCommand, TView> | MutablePredictionSessionOptions<TCommand, TView, TSnapshot>);
+    dispose(): void;
     // (undocumented)
     pending(): readonly PredictionSubmission<TCommand>[];
     // (undocumented)
     predict(submission: PredictionSubmission<TCommand>): TView;
     // (undocumented)
     reconcile(delta: ObservationDelta<TView>): PredictionReconcileResult<TView>;
+    reset(delta: ObservationDelta<TView>): PredictionReconcileResult<TView>;
+    track(submission: PredictionSubmission<TCommand>): void;
+    // (undocumented)
+    get transitionWatermark(): number;
     // (undocumented)
     view(): TView | undefined;
 }
@@ -667,7 +771,10 @@ export interface PredictionSessionOptions<TCommand extends JsonValue, TView> {
         view: TView;
         transitionRevision: number;
         viewRevision: number;
+        observationRevision?: number;
     };
+    // (undocumented)
+    mutable?: never;
 }
 
 // @public (undocumented)
@@ -822,6 +929,35 @@ interface ReplayCommitMismatchAudit {
 }
 
 // @public (undocumented)
+interface ReplayControlTransition {
+    // (undocumented)
+    canonicalControl: string;
+    // (undocumented)
+    control: JsonValue;
+    // (undocumented)
+    controlId: string;
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    hostTime?: number;
+    // (undocumented)
+    kind: 'control-transition';
+    // (undocumented)
+    levelIndex: number;
+    // (undocumented)
+    n: number;
+    // (undocumented)
+    participantId: string;
+    result?: {
+        status: 'playing' | 'won' | 'failed' | 'ended';
+        stars: number | null;
+        actionsUsed: number;
+    };
+    // (undocumented)
+    tick: number;
+}
+
+// @public (undocumented)
 interface ReplayExtension {
     hostTime?: number;
     // (undocumented)
@@ -837,7 +973,7 @@ interface ReplayExtension {
 }
 
 // @public (undocumented)
-type ReplayFormatVersion = typeof GAOS_REPLAY_LEGACY_FORMAT_VERSION | typeof GAOS_REPLAY_UNSIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_SIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_ENDED_FORMAT_VERSION | typeof GAOS_REPLAY_INTERACTION_FORMAT_VERSION | typeof GAOS_REPLAY_FORMAT_VERSION;
+type ReplayFormatVersion = typeof GAOS_REPLAY_LEGACY_FORMAT_VERSION | typeof GAOS_REPLAY_UNSIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_SIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_ENDED_FORMAT_VERSION | typeof GAOS_REPLAY_INTERACTION_FORMAT_VERSION | typeof GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION | typeof GAOS_REPLAY_CONTROL_FORMAT_VERSION | typeof GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION | typeof GAOS_REPLAY_FORMAT_VERSION;
 
 // @public
 export interface ReplayGameRef {
@@ -879,6 +1015,16 @@ interface ReplayHeader<TLevel> {
     totals: ReplayTotals;
     // (undocumented)
     visibility?: TranscriptVisibility;
+}
+
+// @public (undocumented)
+interface ReplayHostControlTransition extends Omit<ReplayControlTransition, 'kind' | 'participantId' | 'result'> {
+    // (undocumented)
+    actorId: string;
+    // (undocumented)
+    kind: 'host-control-transition';
+    // (undocumented)
+    result: NonNullable<ReplayControlTransition['result']>;
 }
 
 // @public (undocumented)
@@ -945,6 +1091,7 @@ interface ReplayInterest {
 
 // @public (undocumented)
 interface ReplayLevelRecord<TLevel> {
+    completion?: ReplayPrefixCompletion;
     // (undocumented)
     extensions?: JsonObject;
     // (undocumented)
@@ -952,7 +1099,7 @@ interface ReplayLevelRecord<TLevel> {
     index: number;
     level: TLevel;
     // (undocumented)
-    result: ReplayLevelResult;
+    result: ReplayLevelResult | ReplayPrefixResult;
     seed: number;
     // (undocumented)
     version?: string | number;
@@ -976,7 +1123,22 @@ export interface ReplayMetrics {
 }
 
 // @public (undocumented)
-type ReplayRecord = ReplayAction | ReplayResolution | ReplayTimeout | ReplayExtension | ReplayInterest | ReplayInteraction | ReplayCheckpoint | ReplayCommitMismatchAudit | ReplaySeatSignatureReservation;
+interface ReplayPrefixCompletion {
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    kind: 'prefix';
+    tick: number;
+}
+
+// @public (undocumented)
+interface ReplayPrefixResult extends Omit<ReplayLevelResult, 'status'> {
+    // (undocumented)
+    status: 'playing';
+}
+
+// @public (undocumented)
+type ReplayRecord = ReplayAction | ReplayResolution | ReplayTimeout | ReplayExtension | ReplayInterest | ReplayInteraction | ReplayControlTransition | ReplayHostControlTransition | ReplayCheckpoint | ReplayCommitMismatchAudit | ReplaySeatSignatureReservation;
 
 // @public
 interface ReplayResolution {
@@ -1227,6 +1389,24 @@ export type SessionEvent = (SessionEventBase & {
     controlId: string;
     control: JsonValue;
     canonicalControl: string;
+    result?: {
+        status: 'playing' | 'won' | 'failed' | 'ended';
+        stars: number | null;
+        actionsUsed: number;
+    };
+}) | (SessionEventBase & {
+    kind: 'host-control-transition';
+    tick: number;
+    cursor: number;
+    actorId: string;
+    controlId: string;
+    control: JsonValue;
+    canonicalControl: string;
+    result: {
+        status: 'playing' | 'won' | 'failed' | 'ended';
+        stars: number | null;
+        actionsUsed: number;
+    };
 }) | (SessionEventBase & {
     kind: 'interest';
     tick: number;
@@ -1294,6 +1474,7 @@ export interface SessionHeader<TLevel = unknown> {
     };
     // (undocumented)
     game: ReplayGameRef;
+    hostControl?: 'gaos.host-control.v1';
     // (undocumented)
     level: TLevel;
     // (undocumented)
@@ -1326,6 +1507,8 @@ export interface SessionHistoryLookup {
     // (undocumented)
     gameplaySubmission(participantId: string, submissionId: string): boolean;
     // (undocumented)
+    hostControlTransition?(actorId: string, controlId: string): string | undefined;
+    // (undocumented)
     interestCommand(participantId: string, submissionId: string): string | undefined;
     // (undocumented)
     saltIdentity(salt: string): string | undefined;
@@ -1348,7 +1531,7 @@ export interface SessionKernel<TCommand extends JsonValue, TView, TLevel = unkno
     // (undocumented)
     digest(): number;
     // (undocumented)
-    liveTranscript(): SessionTranscript;
+    liveTranscript(): SessionTranscript<TLevel>;
     // (undocumented)
     nextDeadline(): number | undefined;
     // (undocumented)
@@ -1363,6 +1546,8 @@ export interface SessionKernel<TCommand extends JsonValue, TView, TLevel = unkno
     prepareControlTransition(input: ControlTransitionInput): Prepared<ControlTransitionReceipt, TView>;
     // (undocumented)
     prepareExtension(lane: string, record: JsonObject): Prepared<void, TView>;
+    // (undocumented)
+    prepareHostControlTransition(input: HostControlTransitionInput): Prepared<HostControlTransitionReceipt, TView>;
     // (undocumented)
     prepareIngest(submission: CommandSubmission<TCommand>): Prepared<IngestReceipt, TView>;
     // (undocumented)
@@ -1390,6 +1575,7 @@ export interface SessionKernel<TCommand extends JsonValue, TView, TLevel = unkno
 // @public (undocumented)
 export interface SessionKernelOptions<TLevel, TState, TCommand extends JsonValue, TView extends SessionView> {
     applyControlTransition?: ControlTransitionReducer<any>;
+    applyHostControlTransition?: HostControlTransitionReducer<any>;
     // (undocumented)
     cadence: {
         mode: 'turns';

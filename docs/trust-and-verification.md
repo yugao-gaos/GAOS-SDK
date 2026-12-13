@@ -34,6 +34,13 @@ deterministic replay consistency. `result.signatures.state` is `signed`,
 A friendly host may accept an unsigned run; a scoring authority can require
 `trusted`.
 
+Replay v1.6 `control-transition` records are deterministic host operations,
+but they have no gameplay-submission signature. Their presence keeps the
+adoption verdict `unverifiable` even when signed gameplay and historical
+control reconstruction both pass. The SDK does not manufacture host identity
+or reuse a player's signature to authenticate a control. This limitation is
+reported separately from replay consistency and signature facts.
+
 ## What is signed
 
 The fixed scheme is `gaos.submission.ed25519.v1`. Its byte-exact preimage uses

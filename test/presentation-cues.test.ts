@@ -272,4 +272,36 @@ describe('presentation cues', () => {
       },
     })).toThrow('does not match a retained cue');
   });
+
+  it('issues at a steady per-cue cost, retaining only the newest cues and their acknowledgements', async () => {
+    const host = new PresentationCueHost({ sessionId: 'long', createId: idFactory(), maxRetainedCues: 3 });
+    const client = new PresentationCueClient({ sessionId: 'long', apply: () => {} });
+    for (let index = 0; index < 5; index++) host.acknowledge(await client.receive(host.issue('tick', { index })));
+    const state = host.state();
+    expect(state.retainedCues.map((cue) => cue.sequence)).toEqual([3, 4, 5]);
+    expect(Object.keys(state.acknowledgements)).toEqual(['cue-3', 'cue-4', 'cue-5']);
+    expect(host.resumeAfter(1)).toMatchObject({ status: 'snapshot_required', earliestRetainedSequence: 3 });
+    expect(new PresentationCueHost({ sessionId: 'long', createId: idFactory(), state }).state()).toEqual(state);
+    // Thousands of cues do not cost more per cue: no copy of the whole log on each issue.
+    const busy = new PresentationCueHost({ sessionId: 'busy', createId: idFactory(), maxRetainedCues: 512 });
+    const started = performance.now();
+    for (let index = 0; index < 20_000; index++) busy.issue('tick', { index });
+    expect(performance.now() - started).toBeLessThan(2_000);
+    expect(busy.state().retainedCues).toHaveLength(512);
+  });
+
+  it('remembers a bounded window of applied cues: recent repeats are duplicates, older ones need repair', async () => {
+    const host = new PresentationCueHost({ sessionId: 'window', createId: idFactory() });
+    const client = new PresentationCueClient({ sessionId: 'window', apply: () => {}, maxRememberedCues: 2 });
+    const cues = [host.issue('a', {}), host.issue('b', {}), host.issue('c', {})];
+    for (const cue of cues) expect((await client.receive(cue)).status).toBe('applied');
+    expect(Object.keys(client.state().appliedCueFingerprints)).toEqual(['cue-2', 'cue-3']);
+    expect((await client.receive(cues[2]!)).status).toBe('duplicate');
+    expect(await client.receive(cues[0]!)).toMatchObject({ status: 'repair_required', reason: 'stale_sequence' });
+    const restored = new PresentationCueClient({ sessionId: 'window', apply: () => {}, maxRememberedCues: 2,
+      state: client.state() });
+    expect(restored.state()).toEqual(client.state());
+    expect(() => new PresentationCueClient({ sessionId: 'window', apply: () => {}, maxRememberedCues: 0 }))
+      .toThrow(RangeError);
+  });
 });

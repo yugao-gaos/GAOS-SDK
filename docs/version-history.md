@@ -3,11 +3,15 @@
 GAOS used the v0.x line to refine its contracts before v1.0. Products should
 review the migration notes before adopting the stable surface.
 
-::: tip Latest release: v1.0.5
-The compatible patch lets a client produce RFC-010 seat-signed submissions,
-preserving the v1.0.4 experience providers and all v1 replay, session, and
-room-agent contracts.
+::: tip Latest release: v1.0.6
+Opt-in hosting guards, deterministic custom dice and portable replay prefixes.
 :::
+
+## v1.0.6: hosted games and replay controls
+
+Request limits, socket validation and D1 generation leases are available as
+separate imports. Replay v1.8 supports partial recordings and keeps earlier
+v1 recordings readable. See the [migration guide](/releases).
 
 ## v1.0.5: client submission signing
 

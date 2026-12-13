@@ -4,6 +4,8 @@ import {
   type AdvanceSummary,
   type ControlTransitionInput,
   type ControlTransitionReceipt,
+  type HostControlTransitionInput,
+  type HostControlTransitionReceipt,
   type CommandReceipt,
   type IngestReceipt,
   type InterestReceipt,
@@ -58,6 +60,26 @@ export type SessionObservationPublisher<TView> = (
   deltas: readonly ObservationDelta<TView>[],
 ) => Promise<void>;
 
+const readMethods = [
+  'observe', 'observeAll', 'awaitingSeats', 'cursor', 'tick', 'nextDeadline',
+  'viewRevision', 'snapshot', 'checkpoint', 'retentionFloor', 'sessionHeader',
+  'liveTranscript', 'digest',
+] as const;
+
+/** Available only for the duration of its host callback. Reads return copies. */
+export type SessionHostReadContext<TCommand extends JsonValue, TView, TLevel> =
+  Pick<SessionKernel<TCommand, TView, TLevel>, typeof readMethods[number]>;
+
+/** Maintenance can compact confirmed durable history, but cannot prepare transitions. */
+export type SessionHostMaintenanceContext<TCommand extends JsonValue, TView, TLevel> =
+  SessionHostReadContext<TCommand, TView, TLevel>
+  & Pick<SessionKernel<TCommand, TView, TLevel>, 'compact'>;
+
+export interface SessionHostPrepareOptions<TCommand extends JsonValue, TView, TLevel> {
+  /** Runs in the host lane immediately before prepare. Throw to reject without persistence. */
+  beforePrepare?: (context: SessionHostReadContext<TCommand, TView, TLevel>) => void | Promise<void>;
+}
+
 /**
  * Reference host lane implementing prepare → persist → commit → publish.
  * Publication failures remain queued and can be retried without rerunning the
@@ -70,6 +92,7 @@ export class SessionKernelHost<
 > {
   private lane: Promise<void> = Promise.resolve();
   private readonly publicationQueue: Array<readonly ObservationDelta<TView>[]> = [];
+  private invokingCallback = false;
 
   constructor(
     private readonly kernel: SessionKernel<TCommand, TView, TLevel>,
@@ -77,11 +100,47 @@ export class SessionKernelHost<
     private readonly publish: SessionObservationPublisher<TView>,
   ) {}
 
+  private schedule<TResult>(work: () => TResult | Promise<TResult>): Promise<TResult> {
+    if (this.invokingCallback) {
+      return Promise.reject(new SessionConflictError('host callbacks must not reenter the host'));
+    }
+    const operation = this.lane.then(work);
+    this.lane = operation.then(() => undefined, () => undefined);
+    return operation;
+  }
+
+  private async withContext<TResult>(
+    work: (context: SessionHostMaintenanceContext<TCommand, TView, TLevel>) => TResult | Promise<TResult>,
+    maintenance: boolean,
+    allowAsync: boolean,
+  ): Promise<TResult> {
+    let active = true;
+    const methods = maintenance ? [...readMethods, 'compact' as const] : readMethods;
+    const context = Object.freeze(Object.fromEntries(methods.map((name) => [name, (...args: unknown[]) => {
+      if (!active) throw new SessionConflictError('host callback context has expired');
+      return structuredClone(Reflect.apply(this.kernel[name], this.kernel, args));
+    }]))) as SessionHostMaintenanceContext<TCommand, TView, TLevel>;
+    try {
+      let result: TResult | Promise<TResult>;
+      this.invokingCallback = true;
+      try { result = work(context); }
+      finally { this.invokingCallback = false; }
+      if (!allowAsync && result !== null && typeof result === 'object'
+        && 'then' in result && typeof result.then === 'function') {
+        void Promise.resolve(result).catch(() => undefined);
+        throw new TypeError('inspect callback must be synchronous; use maintenance for awaited work');
+      }
+      return structuredClone(allowAsync ? await result : result) as TResult;
+    } finally { active = false; }
+  }
+
   private enqueue<TResult>(
     prepare: () => Prepared<TResult, TView>,
+    beforePrepare?: SessionHostPrepareOptions<TCommand, TView, TLevel>['beforePrepare'],
   ): Promise<TResult> {
-    const operation = this.lane.then(async () => {
+    return this.schedule(async () => {
       await this.flushPublicationQueue();
+      if (beforePrepare) await this.withContext(beforePrepare, false, true);
       const prepared = prepare();
       try {
         await this.store.persist(prepared.events);
@@ -96,8 +155,17 @@ export class SessionKernelHost<
       await this.flushPublicationQueue();
       return prepared.result;
     });
-    this.lane = operation.then(() => undefined, () => undefined);
-    return operation;
+  }
+
+  private enqueueInput<TInput, TResult>(
+    input: TInput,
+    prepare: (input: TInput) => Prepared<TResult, TView>,
+    options?: SessionHostPrepareOptions<TCommand, TView, TLevel>,
+  ): Promise<TResult> {
+    try {
+      const frozen = structuredClone(input);
+      return this.enqueue(() => prepare(frozen), options?.beforePrepare);
+    } catch (error) { return Promise.reject(error); }
   }
 
   private async flushPublicationQueue(): Promise<void> {
@@ -108,14 +176,20 @@ export class SessionKernelHost<
     }
   }
 
-  ingest(submission: Parameters<SessionKernel<TCommand, TView>['prepareIngest']>[0]):
+  ingest(
+    submission: Parameters<SessionKernel<TCommand, TView>['prepareIngest']>[0],
+    options?: SessionHostPrepareOptions<TCommand, TView, TLevel>,
+  ):
     Promise<IngestReceipt> {
-    return this.enqueue(() => this.kernel.prepareIngest(submission));
+    return this.enqueueInput(submission, (input) => this.kernel.prepareIngest(input), options);
   }
 
-  command(submission: Parameters<SessionKernel<TCommand, TView>['prepareCommand']>[0]):
+  command(
+    submission: Parameters<SessionKernel<TCommand, TView>['prepareCommand']>[0],
+    options?: SessionHostPrepareOptions<TCommand, TView, TLevel>,
+  ):
     Promise<CommandReceipt> {
-    return this.enqueue(() => this.kernel.prepareCommand(submission));
+    return this.enqueueInput(submission, (input) => this.kernel.prepareCommand(input), options);
   }
 
   advance(target?: number): Promise<AdvanceSummary<TView>> {
@@ -133,8 +207,18 @@ export class SessionKernelHost<
     return this.enqueue(() => this.kernel.prepareExtension(lane, record));
   }
 
-  control(input: ControlTransitionInput): Promise<ControlTransitionReceipt> {
-    return this.enqueue(() => this.kernel.prepareControlTransition(input));
+  control(
+    input: ControlTransitionInput,
+    options?: SessionHostPrepareOptions<TCommand, TView, TLevel>,
+  ): Promise<ControlTransitionReceipt> {
+    return this.enqueueInput(input, (value) => this.kernel.prepareControlTransition(value), options);
+  }
+
+  hostControl(
+    input: HostControlTransitionInput,
+    options?: SessionHostPrepareOptions<TCommand, TView, TLevel>,
+  ): Promise<HostControlTransitionReceipt> {
+    return this.enqueueInput(input, (value) => this.kernel.prepareHostControlTransition(value), options);
   }
 
   interest(submission: InterestSubmission): Promise<InterestReceipt> {
@@ -146,9 +230,21 @@ export class SessionKernelHost<
   }
 
   retryPublish(): Promise<void> {
-    const operation = this.lane.then(() => this.flushPublicationQueue());
-    this.lane = operation.then(() => undefined, () => undefined);
-    return operation;
+    return this.schedule(() => this.flushPublicationQueue());
+  }
+
+  /** Read committed state in order, even if publication is unavailable. The result is copied. */
+  inspect<TResult>(
+    read: (context: SessionHostReadContext<TCommand, TView, TLevel>) => TResult,
+  ): Promise<TResult> {
+    return this.schedule(() => this.withContext(read, false, false));
+  }
+
+  /** Hold the same lane across durable maintenance. Do not recursively await host methods. */
+  maintenance<TResult>(
+    work: (context: SessionHostMaintenanceContext<TCommand, TView, TLevel>) => TResult | Promise<TResult>,
+  ): Promise<TResult> {
+    return this.schedule(() => this.withContext(work, true, true));
   }
 
   pendingPublicationBatches(): number {

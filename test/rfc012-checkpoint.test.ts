@@ -460,6 +460,8 @@ describe('RFC-012 checkpoint and compaction', () => {
       [],
     );
     expect(restored.observe('solo', 'phone')).toEqual(kernel.observe('solo', 'phone'));
+    expect(restored.snapshot('solo').observationRevision).toBe(0);
+    expect(restored.snapshot('solo', undefined, 'phone').observationRevision).toBe(1);
     const retry = restored.prepareInterest(interest);
     expect(retry.result.status).toBe('duplicate');
     restored.abort(retry);

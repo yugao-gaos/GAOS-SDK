@@ -110,6 +110,11 @@ def verify_replay(
         semantics["submissions"] == "unavailable"
         or semantics["timeouts"] == "unavailable"
     )
+    unsigned_controls = any(
+        record.get("kind") in ("control-transition", "host-control-transition")
+        for record in artifact.get("records", [])
+        if isinstance(record, dict)
+    )
     rejected = (
         bool(transport_problems)
         or not replay_ok
@@ -121,7 +126,7 @@ def verify_replay(
         "rejected"
         if rejected
         else "trusted"
-        if signatures["state"] == "signed" and not semantic_unavailable
+        if signatures["state"] == "signed" and not semantic_unavailable and not unsigned_controls
         else "unverifiable"
     )
     return {
@@ -136,7 +141,9 @@ def verify_replay(
             *transport_problems,
             *replay.get("problems", []),
         ],
-        "diagnostics": replay.get("diagnostics", []),
+        "diagnostics": [*replay.get("diagnostics", []), *([
+            "control-transition records were replayed but are not authenticated by gameplay submission signatures; control provenance is unverifiable"
+        ] if unsigned_controls else [])],
         "replayed": replay.get("replayed"),
     }
 

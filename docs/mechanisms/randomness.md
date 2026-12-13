@@ -35,6 +35,45 @@ reuses the exact outcome; it does not create a second sample.
 Keys are processed as JavaScript string code units. Normalize ids and avoid
 locale-formatted numbers or labels whose spelling may change between versions.
 
+## Standard and custom dice
+
+`defineDie(faces)` uses one ordered face-list model for numeric dice and symbol
+dice. Each face has a unique, non-empty `id` and a finite number or string
+`value`. Values may repeat; an empty string can represent a blank face. Face
+identities remain distinct even when their values are equal.
+
+```ts
+import { defineDie, rollDie, standardDie } from '@yugao-gaos/gaos-sdk/engine';
+
+const d6 = standardDie(6);
+const symbols = defineDie([
+  { id: 'hit-a', value: 'hit' },
+  { id: 'hit-b', value: 'hit' },
+  { id: 'blank', value: '' },
+]);
+const result = rollDie(symbols, random);
+// { faceId: 'hit-b', faceIndex: 1, value: 'hit' }, for a sample of 0.5
+```
+
+`standardDie` accepts 4, 6, 8, 10, 12, or 20, assigning values `1` through
+`sides` and ids `face-1` through `face-N`. Custom dice can have any non-empty
+face list. All faces have equal probability; repeated values naturally occur
+more often because they appear on more faces. Geometry, textures, and animation
+remain product-owned.
+
+`rollDie(die, random)` validates the definition, consumes exactly one injected
+RNG sample in `[0, 1)`, and returns its face id, zero-based index, and value.
+It never creates a second RNG stream. Pass a session-owned draw function, for
+example `() => world.rng.next()`, to preserve the session's counter and draw
+order. A malformed definition consumes no sample; an invalid sample throws
+after that single draw. Definitions from `defineDie` are copied and frozen,
+and equivalent plain JSON definitions can also be rolled after restoration.
+
+The ordered face list and stable ids are part of the authored game rules.
+Changing them changes recorded outcomes. The existing `roll(seed, eventKey)`
+probability API is unchanged. Dice belong to the TypeScript mechanism engine;
+this adds no wire schema or Python engine API.
+
 ## Seeded permutations
 
 `seededPermutation(n, seed)` performs a deterministic Fisher–Yates shuffle of

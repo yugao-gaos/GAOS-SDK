@@ -1,6 +1,6 @@
 {
   "name": "@yugao-gaos/gaos-sdk",
-  "version": "1.0.5",
+  "version": "1.0.6",
   "description": "TypeScript SDK for the Game-Agent Open Standard.",
   "license": "Apache-2.0",
   "type": "module",
@@ -33,6 +33,14 @@
     "./session": {
       "types": "./dist/session.d.ts",
       "import": "./dist/session.js"
+    },
+    "./d1-guards": {
+      "types": "./dist/d1-guards.d.ts",
+      "import": "./dist/d1-guards.js"
+    },
+    "./transport-guards": {
+      "types": "./dist/transport-guards.d.ts",
+      "import": "./dist/transport-guards.js"
     },
     "./session-host": {
       "types": "./dist/session-host.d.ts",
@@ -109,6 +117,8 @@
     "./schemas/gaos.replay-v1.schema.json": "./schemas/gaos.replay-v1.schema.json",
     "./fixtures/replay/gaos-replay-v1.golden.jsonl": "./fixtures/replay/gaos-replay-v1.golden.jsonl",
     "./fixtures/replay/gaos-replay-v1.3-ended.golden.jsonl": "./fixtures/replay/gaos-replay-v1.3-ended.golden.jsonl",
+    "./fixtures/replay/gaos-replay-v1.6-control.golden.jsonl": "./fixtures/replay/gaos-replay-v1.6-control.golden.jsonl",
+    "./fixtures/replay/gaos-replay-v1.7-host-control.golden.jsonl": "./fixtures/replay/gaos-replay-v1.7-host-control.golden.jsonl",
     "./fixtures/commitment/gaos.commit.sha256.v1.vectors.json": "./fixtures/commitment/gaos.commit.sha256.v1.vectors.json",
     "./fixtures/signatures/gaos.submission.ed25519.v1.vectors.json": "./fixtures/signatures/gaos.submission.ed25519.v1.vectors.json",
     "./fixtures/signatures/gaos.submission.ed25519.v2.vectors.json": "./fixtures/signatures/gaos.submission.ed25519.v2.vectors.json",

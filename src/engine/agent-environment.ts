@@ -6,6 +6,7 @@ import type {
 } from './contracts.js';
 import { advanceTick } from './contracts.js';
 import { enumerateActions } from './solver.js';
+import { agentActionKey as actionKey, copyAgentAction as copyAction } from './agent-action.js';
 
 export const AGENT_TRANSCRIPT_VERSION = '1.3' as const;
 
@@ -108,31 +109,6 @@ export interface AgentResetOptions<TLevel> {
   seed?: number;
 }
 
-function actionKey(action: SubmittedAction): string {
-  return JSON.stringify({
-    id: action.id,
-    ...(action.x !== undefined ? { x: action.x } : {}),
-    ...(action.y !== undefined ? { y: action.y } : {}),
-    ...(action.index !== undefined ? { index: action.index } : {}),
-    ...(action.boardId !== undefined ? { boardId: action.boardId } : {}),
-    ...(action.zoneId !== undefined ? { zoneId: action.zoneId } : {}),
-    ...(action.seat !== undefined ? { seat: action.seat } : {}),
-    ...(action.targets !== undefined ? { targets: action.targets } : {}),
-  });
-}
-
-function copyAction(action: SubmittedAction): SubmittedAction {
-  return {
-    ...action,
-    ...(action.targets ? {
-      targets: action.targets.map((target) => ({
-        container: target.container,
-        coord: Array.isArray(target.coord) ? [...target.coord] : target.coord,
-      })),
-    } : {}),
-  };
-}
-
 function copyOutcome(outcome: Outcome): Outcome {
   return outcome.kind === 'ongoing'
     ? { kind: 'ongoing' }
@@ -187,13 +163,8 @@ export class AgentEnvironment<TLevel, TState, TView extends TickView<unknown, un
     }
     this.enumerateActions = options.enumerateActions ?? ((view) => enumerateActions(view));
     this.isActionLegal = options.isActionLegal ?? ((action, _view, concrete) => {
-      const withoutHostedSeat = (value: SubmittedAction): SubmittedAction => (
-        options.seat && value.seat === options.seat
-          ? { ...value, seat: undefined }
-          : value
-      );
-      const candidate = actionKey(withoutHostedSeat(action));
-      return concrete.some((legal) => actionKey(withoutHostedSeat(legal)) === candidate);
+      const candidate = actionKey(action, options.seat);
+      return concrete.some((legal) => actionKey(legal, options.seat) === candidate);
     });
     this.rewardFor = options.reward ?? ((_previous, next) => {
       if (options.seat && next.outcome?.kind === 'decided') {
@@ -355,10 +326,10 @@ export class AgentEnvironment<TLevel, TState, TView extends TickView<unknown, un
     return {
       observation: view,
       actionDefinitions: view.actions,
-      legalActions: this.ended ? [] : this.enumerateActions(view),
+      legalActions: this.ended ? [] : this.enumerateActions(view).map(copyAction),
       systemActions: this.ended || !view.systemActions
         ? []
-        : enumerateActions({ ...view, actions: view.systemActions }),
+        : enumerateActions({ ...view, actions: view.systemActions }).map(copyAction),
       reward: this.lastReward,
       terminated,
       truncated,

@@ -2,6 +2,7 @@ import type {
   ActionDefinition,
   SubmittedAction,
 } from '../engine/contracts.js';
+import { agentActionKey as actionKey } from '../engine/agent-action.js';
 
 export interface AgentDriverContext<TObservation = unknown> {
   observation: TObservation;
@@ -84,19 +85,6 @@ export class AgentDriverRegistry<TObservation = unknown> {
   list(): AgentDriver<TObservation>[] {
     return [...this.drivers.values()];
   }
-}
-
-function actionKey(action: SubmittedAction): string {
-  return JSON.stringify({
-    id: action.id,
-    ...(action.x !== undefined ? { x: action.x } : {}),
-    ...(action.y !== undefined ? { y: action.y } : {}),
-    ...(action.index !== undefined ? { index: action.index } : {}),
-    ...(action.boardId !== undefined ? { boardId: action.boardId } : {}),
-    ...(action.zoneId !== undefined ? { zoneId: action.zoneId } : {}),
-    ...(action.seat !== undefined ? { seat: action.seat } : {}),
-    ...(action.targets !== undefined ? { targets: action.targets } : {}),
-  });
 }
 
 export function isLegalAgentDecision(

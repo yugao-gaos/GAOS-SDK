@@ -112,3 +112,49 @@ npm run docs:build
 ```
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) and [LICENSE](LICENSE).
+
+## Protecting a hosted game
+
+These opt-in host helpers run outside the reducer. They leave protocol messages and replay hashes unchanged.
+
+```ts
+import { boundedRequest, rateLimitResponse, checkSocketMessage } from '@yugao-gaos/gaos-sdk/transport-guards';
+
+// At the HTTP boundary, before storage or JSON parsing
+const busy = await rateLimitResponse(env.API_LIMIT, trustedClientKey, 60);
+if (busy) return busy;
+const input = await boundedRequest(request, 65536);
+if (!input) return new Response(null, { status: 413 });
+// Verify signed bytes on input before parsing. The original body has been consumed.
+
+// At the WebSocket boundary, before decoding any command or resync
+const result = checkSocketMessage(data, socket.deserializeAttachment(), Date.now(), {
+  maxBytes: 16384, maxMessages: 120, windowMs: 10000,
+});
+if (result.closeCode) return socket.close(result.closeCode);
+socket.serializeAttachment(result.window);
+```
+
+Choose budgets per service. Derive keys from trusted edge metadata or authenticated accounts.
+Use a separate window per socket. If the attachment carries other data, merge the window into it.
+The host still checks origins, tickets, ownership and command legality. Configure edge DDoS protection
+independently. Rate limiting cannot enforce exact monetary or inventory balances.
+
+For generation across Cloudflare Workers, apply the SQL exported as `generationLeaseSchema`
+once in a D1 migration. Share one database and the same limits across hosts. Use a separate
+kind per provider pool and call the helper only on a cache miss.
+
+```ts
+import { runWithGenerationLease } from '@yugao-gaos/gaos-sdk/d1-guards';
+
+const text = await runWithGenerationLease(env.DB,
+  { kind: 'story', concurrency: 4, leaseSeconds: 90 },
+  () => generateText({ signal: AbortSignal.timeout(25000) }),
+);
+return text ?? recordedNarration;
+```
+
+Capacity exhaustion returns null. Provider failures propagate after releasing the lease.
+Keep the provider deadline shorter than the lease, including reading the response.
+If a Worker stops, the next claim after expiry recovers the slot. Hosts own durable job
+scheduling, deduplication, fallback content and spending limits.

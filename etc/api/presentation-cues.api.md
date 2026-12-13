@@ -71,6 +71,7 @@ export interface PresentationCueClientOptions {
     apply(cue: PresentationCue): void | Promise<void>;
     // (undocumented)
     interrupt?(): void | Promise<void>;
+    maxRememberedCues?: number;
     // (undocumented)
     sessionId: string;
     // (undocumented)
