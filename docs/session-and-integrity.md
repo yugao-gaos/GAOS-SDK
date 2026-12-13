@@ -73,6 +73,32 @@ mutable, copy-on-write, pooled, or ECS state supply `stateIsolation.fork`,
 `discard`, and optionally `retire`; structured-cloneable state uses the
 default strategy.
 
+### In-place mutable runtimes
+
+`createMutableStateIsolation({ capture, restore, release? })` supplies the
+transaction lifecycle for an in-place ECS or other non-cloneable runtime.
+`capture` must include components, entity allocation, RNG, game rule state,
+queued inputs/events, and stateful system caches. `restore` must restore all
+of them even if a reducer throws before its tick counter advances. Snapshots
+must remain reusable until `release`, whose cleanup must not throw.
+
+```ts
+const stateIsolation = createMutableStateIsolation({
+  capture: (world) => captureWorldState(world),
+  restore: (world, snapshot) => restoreWorldState(world, snapshot),
+});
+const kernel = createSessionKernel({ ...options, stateIsolation });
+const host = new SessionKernelHost(kernel, eventStore, publish);
+```
+
+This adapter deliberately aliases the live runtime: only the kernel's cached
+observations, cursor and published digest are isolated during preparation.
+Use `SessionKernelHost` or the serialized host sequence below, and do not read
+or mutate the raw runtime while persistence is pending. Do not open concurrent
+preparations. Reducers must return the same runtime object. Products needing
+concurrent drafts should provide an independent `fork`. The SDK owns
+restore-point lifecycle; products own complete state capture and restore.
+
 ### Normative host obligations
 
 Hosts must serialize transitions for one kernel and execute this order:
@@ -131,6 +157,62 @@ conformance kit proves byte-identical retry and rejection of conflicting bytes
 under a reused event id; products still test their own transaction, crash, and
 delivery boundaries.
 
+Read committed state through the same lane rather than reading the kernel
+after an unrelated `await`. `inspect` accepts a synchronous callback; its
+result is copied. It does not flush pending publications, so a failed
+publisher cannot prevent snapshot repair:
+
+```ts
+const repair = await host.inspect((read) => read.snapshot('blue'));
+const replay = await host.inspect((read) =>
+  finalizeReplay(read.liveTranscript(), { perm: [0] }));
+```
+
+`maintenance` holds the lane across awaited work. Its context exposes the
+same read methods and `compact`, but no prepare/commit methods. Persist the
+checkpoint and permanent history before confirming compaction:
+
+```ts
+await host.maintenance(async (context) => {
+  const checkpoint = context.checkpoint();
+  await persistCheckpointAndHistory(checkpoint, context.liveTranscript());
+  context.compact(checkpoint, {
+    checkpointDigest: checkpoint.integrityDigest,
+    checkpointDurablyCommitted: true,
+    historyDurablyCommitted: true,
+  });
+});
+```
+
+Other host calls queue normally while maintenance awaits. A failed read,
+maintenance operation, or preflight does not poison that queue. Maintenance
+does not automatically roll back external side effects; callbacks must obey
+the existing durable compaction confirmation contract.
+
+Authorization that depends on current controller state belongs immediately
+before preparation. `ingest`, `command`, and `control` accept an optional
+`beforePrepare` callback, awaited inside the lane. It runs after earlier
+committed transitions and publication retries, before any reducer execution
+or persistence. Throw to reject a stale controller epoch. The host freezes
+the submitted envelope when called and does not rewrite its signed bytes:
+
+```ts
+await host.ingest(originalSubmission, {
+  beforePrepare: (read) => authorizeCurrentController(read, boundIdentity),
+});
+```
+
+The host must own the kernel exclusively. Callbacks must not prepare or
+mutate its state through captured aliases, retain their context after return,
+or call host methods recursively. Use the supplied context inside callbacks.
+Synchronous recursive calls fail immediately; recursively awaiting the host
+after an `await` is unsupported and can deadlock. Portable JavaScript cannot
+distinguish that asynchronous recursion from independent external callers
+without runtime-specific async context, so it is not claimed to be detected.
+Contexts expire on completion, all read results are copies, and callback
+results must be structured-cloneable; live Worlds, functions, and kernel
+handles are not return values for this API.
+
 ## Durable control-only transitions
 
 Some sessions have seat controls—modal acknowledgement, ready state, loadout
@@ -157,6 +239,8 @@ await host.control({
 canonical control bytes is a conflict. The resulting `control-transition`
 event records the seat, id, control value, gameplay cursor, and tick.
 Rehydration reapplies these events in log order.
+New control events also record the resulting status, stars, and action metric.
+Rehydration checks this optional metadata when present; old events still load.
 Use `defineControlTransition<State>(callback)` when declaring the callback
 separately and you want explicit state inference.
 
@@ -234,10 +318,104 @@ if (reconciled.status === 'resync_required') {
 ```
 
 Acknowledgements and rejections settle the exact submission identity. All
-remaining commands are reapplied in original enqueue order. A transition gap,
-a patch without a base, an invalid patch, or a digest mismatch returns
+remaining commands are reapplied in original enqueue order. An observation
+gap, a patch without a base, an invalid patch, or a digest mismatch returns
 `resync_required`; the class never fabricates an intermediate view. A snapshot
 can establish the initial base or recover after a gap.
+
+#### Delivery continuity
+
+New kernel envelopes include optional `observationRevision`, a dense delivery
+counter for one `(seat, scopeId)` stream. It counts every envelope, including
+unchanged rejection notices. Ingest, extension and signature events can advance
+the durable `transitionRevision` without emitting observations; catch-up can
+emit several observations in one durable transition. The separate counter
+handles both cases without hiding a lost rejection behind an unchanged view.
+
+The kernel assigns counters on its draft and publishes them after commit.
+Aborted persistence does not consume a number. `snapshot` reads expose the
+current counter without advancing it. Clients establish the counter from
+`kernel.snapshot`, or supply `initial.observationRevision` with the matching
+view and other revisions. A snapshot can establish the numbered chain even
+at the client's current durable watermark. Each predictor follows one
+seat/scope stream. A newly numbered ordinary delta without a known counter
+base requires a snapshot; clients must not infer a base from `viewRevision`.
+
+Numbered observations apply in consecutive counter order, including multiple
+envelopes sharing a durable transition. Redelivery is ignored. A skipped
+counter returns `observation_gap`; request `snapshot(seat,
+prediction.transitionWatermark)` to also recover missed rejection identities.
+Apply that recovery snapshot with `prediction.reset(snapshotDelta)`. A lost
+envelope may have contained acknowledgements, while a reconnect snapshot has
+`acknowledgements: []`; ordinary `reconcile(snapshot)` retains unsettled pending
+commands and could predict an already-applied command again. `reset` drops
+prediction state before applying the recovered authority. A transport's retry
+outbox is separate: preserve original submission identities when retrying
+unresolved sends instead of manufacturing new commands.
+
+Ordinary `reconcile(snapshot)` remains useful for an observation replacement
+when delivery continuity is already known, and can settle explicit rejection
+notices. It is not the general lost-envelope recovery operation.
+Once a numbered chain is established, ordinary reconciliation rejects missing
+counter metadata instead of silently weakening continuity checks.
+
+New checkpoints preserve per-stream counters, and full transcript or
+checkpoint-plus-tail recovery reconstructs them from existing events. This
+metadata does not change gameplay, replay records, or state digests. Old
+compacted checkpoints do not contain enough rejection history to reconstruct
+the count: restored kernels keep their envelopes unnumbered. Old envelopes
+retain conservative dense-durable-transition checks, so silent events may
+require more snapshot repairs. An explicit `reset(snapshotDelta)` can switch
+a client to that legacy chain; full-transcript reconstruction establishes a
+numbered chain again. No counter is guessed from an old checkpoint.
+
+`ObservationDelta` is the session codec-v2 runtime envelope and currently has
+a TypeScript contract rather than a published JSON schema. The separate
+`gaos.observation.v1` schema describes presentation-client snapshot/patch
+messages and is unchanged, as are historical replay schemas.
+
+### Prediction with mutable state
+
+The existing pure `applyPending(view, submission)` API remains supported.
+A mutable runtime instead supplies `mutable` and omits that pure callback:
+
+```ts
+const prediction = new PredictionSession({
+  mutable: {
+    capture: () => captureWorldState(world),
+    restore: (snapshot) => restoreWorldState(world, snapshot),
+    applyAuthoritative: (view) => applyWorldObservation(world, view),
+    applyPending: ({ command }) => enqueueWorldCommand(world, command),
+    view: () => worldView(world),
+  },
+});
+// An existing product input handler has already enqueued this input:
+prediction.track({ participantId: seat, submissionId, command });
+const result = prediction.reconcile(delta);
+```
+
+The SDK restores the retained authoritative runtime snapshot before applying
+the next observation and replaying pending commands. Two updates before a
+local simulation tick therefore leave each pending input queued once. An
+unchanged rejection envelope also removes rejected predictive effects.
+`capture` and `restore` must include input queues and scheduled work;
+observation application replaces product-visible authoritative state.
+Prediction callbacks remain synchronous, but may enqueue work for the next
+product simulation tick.
+
+Use `predict` to both remember and apply an input, or `track` when it was already
+applied. Pending identity is `(participantId, submissionId)`: identical retries
+are ignored and conflicting retries throw. Failed prediction or correction
+restores mutable state without changing pending identities or watermarks.
+Invalid deltas and revision gaps likewise leave state unchanged and return
+`resync_required`.
+
+`reset(snapshotDelta)` validates a full snapshot and atomically drops all
+pending commands, including queued predictions. It can restart the revision
+chain; ordinary `reconcile` ignores stale envelopes. `transitionWatermark` is
+`-1` before a base exists. Call `dispose()` when detaching to restore
+authoritative state and release retained snapshots. A fresh client instance
+starts a new prediction lifecycle.
 
 ### Checkpoint, restore, and compaction
 
@@ -517,6 +695,60 @@ delivery and are not action-capable kernel seats. See
 [high-frequency sessions](/high-frequency) and
 [information partitions](/mechanisms/information-partitions).
 
+## Non-player host controls
+
+An authenticated administrator or service does not need a gameplay seat to
+change deterministic room state. Configure `applyHostControlTransition` and
+use the separate host actor API:
+
+```ts
+const kernel = createSessionKernel({
+  ...options,
+  applyHostControlTransition: (state, control, context) =>
+    applyRoomControl(state, control, context.actorId),
+});
+const host = new SessionKernelHost(kernel, store, publish);
+await host.hostControl({ actorId: authenticatedUser.id, controlId, control }, {
+  beforePrepare: async () => authorizeRoomAdministrator(authenticatedUser.id),
+});
+```
+
+`actorId` records the actual authenticated principal. The host supplies and
+authorizes it; a request's self-declared identity is not authentication. The
+awaited preflight runs in the same lane before reducer preparation. This API
+does not add a seat, a signing key, or an action-capable observer. Existing
+`host.control` and `prepareControlTransition` remain seat controls.
+
+Both paths use the same mutable-state isolation, control fold, result metrics,
+observation codec, persistence, and publication ordering. Host retry identity
+is `(actorId, controlId)` in its own namespace, independent of player command
+and seat control ids. After compaction, hosts must supply
+`historyLookup.hostControlTransition` to retain exact retry comparison.
+
+New sessions with the host reducer declare
+`header.hostControl = 'gaos.host-control.v1'`. Persist this header with the
+events. Restore a complete `{ header, events }` transcript or a checkpoint and
+tail; `rehydrateKernel(options, events[])` rejects host control events because
+the array has no durable capability declaration. New code can load an older
+bare event array, but always treats it as a legacy session without host control.
+An older unmarked transcript/checkpoint also loads when a host reducer is configured, but
+retains the legacy header and rejects new host controls. Start a new session
+to enable that capability; recovery does not silently change the contract.
+
+An older kernel rejects the marked complete transcript/checkpoint through its
+header comparison. This guarantee does not extend to an old application that
+discards the header and feeds unknown events to an old bare-array reader.
+Removing the marker from a new transcript does not make its host events valid.
+
+Portable host controls use replay v1.7 `host-control-transition` records with
+`actorId` and required result metrics. The existing ordered replay cursor and
+verifier call the historical adapter's `applyHostControlTransition`. Legacy
+seat controls remain v1.6, and records without either control keep their
+previous minimum version. The recorded host principal and control bytes have
+no gameplay signature, so successful deterministic replay remains
+`unverifiable`; it cannot authenticate or detect every self-consistent edit to
+the asserted actor identity.
+
 ## Multi-level runs
 
 Each kernel remains one level episode. Hosts compose completed episodes with
@@ -556,6 +788,22 @@ submission. Validate the translated `tickId` rather than silently repairing a
 mismatch. After a level, advance the base by that episode's final cursor.
 This translation is transport state; portable replay retains per-level ticks
 and assigns the ordered `levelIndex`.
+
+A rebasing host that accepts signed submissions must also publish the
+un-rebased pair as the envelope's
+[`signingPosition`](/protocol-v1#signing-position):
+
+```ts
+tickEnvelope(sessionId, revisionBase + kernel.cursor(), observation, undefined, {
+  cursor: kernel.cursor(),
+  tick: kernel.tick(),
+});
+```
+
+RFC-010 signs the recorded `cursor` and `tick`, so without this a client can
+only sign the rebased revision, and every level after the first verifies as
+`rejected`. The seat's chain itself continues across the boundary unchanged:
+it is keyed by session and seat, not by level.
 
 ### Durable event sizing
 
@@ -667,13 +915,31 @@ warning: salt reuse weakens resistance to offline guessing.
 
 `liveTranscript()` is an append-only durability log, not a portable result.
 Once the reducer reports `won`, `failed`, or `ended`,
-`finalizeReplay(transcript, options)` projects it into `gaos.replay` v1.3. A
+`finalizeReplay(transcript, options)` projects it into the lowest compatible
+`gaos.replay` version: v1.3 for ordinary results, v1.4 for interactions, v1.5
+for named system actions, and v1.6 for control transitions. A
 kernel configured with `seatKeys` and
 `signaturePolicy: { scheme: 'gaos.submission.ed25519.v1' }` retains the signed
 v1.2 construction within that v1.3 artifact. An `ended` result exports with
 `stars: null`; older replay versions cannot encode it.
 Timeout, extension, checkpoint, grouped-resolution, commitment-mismatch, and
 periodic `seat-signature` records survive in their portable lanes.
+
+Control transitions are preserved at their exact event positions, including
+multiple controls at the same gameplay tick/cursor. They use the historical
+semantic adapter's `applyControlTransition`; ordinary gameplay remains in
+the `Action N` alphabet. A control may directly end a session with no
+resolution. Finalization uses the result of the last state-changing event,
+not an earlier resolution. If that last historical event has no result
+metadata, pure finalization rejects explicitly. An old control followed by a
+terminal resolution remains finalizable and its control record is retained.
+Compacted tails alone are not full replays: assemble the permanent prefix
+and current tail before finalization.
+
+Gameplay submission signatures do not authenticate control-transition
+records. A correctly replayed artifact containing such controls therefore
+reports `ok: true` with `verdict: 'unverifiable'`, even if every gameplay
+submission has a valid signature. This release adds no host signing scheme.
 
 A timeout that encounters an already-pending commitment rejection is still
 auditable: the committed event order is `timeout`, `rejection`, then

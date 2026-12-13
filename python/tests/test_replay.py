@@ -41,6 +41,8 @@ ENDED_FIXTURE = (
     / "replay"
     / "gaos-replay-v1.3-ended.golden.jsonl"
 )
+CONTROL_FIXTURE = REPOSITORY_ROOT / "fixtures" / "replay" / "gaos-replay-v1.6-control.golden.jsonl"
+HOST_CONTROL_FIXTURE = REPOSITORY_ROOT / "fixtures" / "replay" / "gaos-replay-v1.7-host-control.golden.jsonl"
 SCHEMA = (
     REPOSITORY_ROOT
     / "schemas"
@@ -83,6 +85,69 @@ def test_golden_fixture_round_trips_with_typescript_canonical_bytes():
     assert artifact["header"]["seedPolicy"] == GAOS_REPLAY_DERIVED_SEEDS
     assert artifact["header"]["levels"][0]["seed"] == run_level_seed(42, 0)
     assert serialize_replay_jsonl(artifact) == jsonl
+
+
+def test_control_fixture_round_trips_and_conforms_to_public_schema():
+    jsonl = CONTROL_FIXTURE.read_text(encoding="utf-8")
+    artifact = parse_replay_jsonl(jsonl)
+    assert artifact["header"]["formatVersion"] == "1.6"
+    assert artifact["actions"] == []
+    assert artifact["records"][0]["kind"] == "control-transition"
+    assert validate_replay_artifact(artifact) == []
+    assert serialize_replay_jsonl(artifact) == jsonl
+    Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).validate(artifact)
+
+
+def test_host_control_fixture_round_trips_and_conforms_to_public_schema():
+    jsonl = HOST_CONTROL_FIXTURE.read_text(encoding="utf-8")
+    artifact = parse_replay_jsonl(jsonl)
+    assert artifact["header"]["formatVersion"] == "1.7"
+    assert artifact["records"][0]["actorId"] == "admin-user"
+    assert serialize_replay_jsonl(artifact) == jsonl
+    Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).validate(artifact)
+
+
+@pytest.mark.parametrize("change", ["version", "canonical", "result", "identity", "unknown", "duplicate"])
+def test_host_control_fixture_rejects_invalid_carrier(change):
+    artifact = parse_replay_jsonl(HOST_CONTROL_FIXTURE.read_text(encoding="utf-8"))
+    record = artifact["records"][0]
+    if change == "version":
+        artifact["header"]["formatVersion"] = "1.6"
+    elif change == "canonical":
+        record["control"] = {"changed": True}
+    elif change == "result":
+        del record["result"]
+    elif change == "identity":
+        record["actorId"] = ""
+    elif change == "duplicate":
+        artifact["records"].append({**record, "n": 1})
+    else:
+        record["participantId"] = "fake-seat"
+    assert validate_replay_artifact(artifact)
+
+
+@pytest.mark.parametrize("change", ["version", "canonical", "result", "identity", "unknown"])
+def test_control_fixture_rejects_invalid_carrier(change):
+    artifact = parse_replay_jsonl(CONTROL_FIXTURE.read_text(encoding="utf-8"))
+    record = artifact["records"][0]
+    if change == "version":
+        artifact["header"]["formatVersion"] = "1.5"
+    elif change == "canonical":
+        record["control"] = {"kind": "changed"}
+    elif change == "result":
+        record["result"]["actionsUsed"] = -1
+    elif change == "identity":
+        record["controlId"] = ""
+    else:
+        record["fakeHostSignature"] = "not-authentication"
+    assert validate_replay_artifact(artifact)
+
+
+def test_control_result_is_optional_for_historical_events_with_later_results():
+    artifact = parse_replay_jsonl(CONTROL_FIXTURE.read_text(encoding="utf-8"))
+    del artifact["records"][0]["result"]
+    assert validate_replay_artifact(artifact) == []
+    Draft202012Validator(json.loads(SCHEMA.read_text(encoding="utf-8"))).validate(artifact)
 
 
 def test_golden_fixture_conforms_to_published_json_schema():
@@ -147,10 +212,11 @@ def test_v14_interaction_conforms_to_schema_and_canonical_validation():
     )
 
 
-def test_v15_host_controls_validate_in_actions_and_grouped_inputs():
+@pytest.mark.parametrize("version", ["1.5", "1.6"])
+def test_v15_host_controls_validate_in_actions_and_grouped_inputs(version):
     artifact = parse_replay_jsonl(FIXTURE.read_text(encoding="utf-8"))
     artifact["header"].update({
-        "formatVersion": GAOS_REPLAY_FORMAT_VERSION,
+        "formatVersion": version,
         "systemActions": ["Restart", "Reset"],
     })
     inputs = [

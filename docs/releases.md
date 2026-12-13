@@ -3,6 +3,120 @@
 For the public chronological changelog, see the
 [complete version history](/version-history).
 
+## v1.0.6
+
+Hosted games can opt into request and WebSocket checks via `/transport-guards`
+and limit concurrent generation using `/d1-guards`. See the README for the
+required database schema and host integration. Existing callers keep their
+current behavior until the host enables these checks.
+
+### Rollback controls and recording prefixes
+
+`RollbackTimeline` now folds zero-tick host controls with late gameplay inputs
+in one bounded transactional history. It exports actual reducer results and a
+pre-open-control checkpoint for snapshot transfer without double application.
+Input-only callers retain their previous behavior. Replay v1.8 adds explicit
+live-prefix completion and historical segment positions; v1.0–v1.7 remain readable,
+and ordinary host controls still emit v1.7. TypeScript, Python transport validation,
+schema, and the canonical prefix fixture agree.
+
+### Dice mechanism
+
+The TypeScript engine adds `defineDie`, `standardDie`, and `rollDie` for a
+single ordered face-list model. Numeric or string values may repeat while
+face ids remain unique. Standard D4/D6/D8/D10/D12/D20 presets use the same
+model. Each roll consumes exactly one caller-owned RNG sample, preserving
+session counter and draw order; existing `roll(seed, eventKey)` is unchanged.
+See [deterministic randomness](/mechanisms/randomness) for the contract.
+
+## Earlier integration provenance
+
+The local-main merge `1957358580609e27d78c829c5936e184f2bd41f5`
+preserves both histories and changes only `.graph` claim metadata relative to
+the reviewed extension `65d5fa590c0ab1801dc1b1659b4bc29ceaaab536`.
+Its commit message incorrectly calls local merge `f6cb5ee` an ancestor of
+release candidate `c48271c`; the precise content and ancestry checks are:
+
+- `f6cb5ee` and implementation `92e79a7` have identical non-`.graph` trees.
+  The local merge introduced no additional business changes.
+- `92e79a7934a6ff2b7de0c9a837fa4a5da6f5e028` is an ancestor of
+  `c48271c2c492e6d2aa184e1d99aaf60b377c6ca6`.
+- That candidate and official squash
+  `a2e15ab59935bd07499d6a251f096af0bdbad4c8` share the complete tree
+  `9778c0d7cd80b9fddb63516f692f6e3a1c485116`.
+- Later local-main commits through `6fbf4d1` change only claim metadata.
+  The official release therefore already includes the local implementation,
+  including its room-agent isolation fixes.
+
+These checks were run independently with successful exit codes. The merge
+requires no runtime or package changes. The archive built from `65d5fa5` is an
+**unpublished extension candidate**, not a published release; its SHA-256 remains
+`9502af3baa2a9560ac0581edabbb3804e29e02df95c98f0fbc21a9ef0fb4f9fc`.
+This note corrects the merge message without rewriting that history.
+
+## v1.0.5
+
+Patch release prepared September 1, 2026. It closes the gap that left every
+run unsigned: the crypto, the wire reservation, and the verifier already
+existed, but no client could attach a signature.
+
+- `SessionClient.useSubmissionSigning()` signs each submission with a
+  caller-supplied `sign(preimage)` callback and the seat roster. The SDK never
+  handles private keys.
+- Tick envelopes may carry `signingPosition` — the episode-local `cursor` and
+  `tick` the signature preimage commits to. A host that rebases revisions
+  across a multi-level run exposes a wire revision that is **not** the recorded
+  cursor or tick, so a client signing the wire revision produces signatures
+  that verify on the first level and fail on every later one. Clients refuse to
+  sign when no position is available rather than guessing.
+- Chain state survives attach/resume via `createSubmissionChainState()`, and
+  signed bytes are cached per submission id so an exact retry re-sends them
+  instead of double-advancing the chain.
+- `transcriptToReplayArtifact` carries `seatKeys`/`signaturePolicy` and signed
+  submission rows, so a lifted transcript can prove signing.
+
+Existing artifacts and hosts are unaffected: every added field is optional and
+omitting `signingPosition` leaves envelopes byte-identical.
+
+## v1.0.4
+
+Patch release prepared August 31, 2026. It adds product-neutral provider
+profiles for experiences that may run in cloud, local, or hybrid environments.
+
+- `@yugao-gaos/gaos-sdk/experience-providers` defines operational contracts
+  for reasoning, speech recognition, speech synthesis, live worlds, and replay
+  video.
+- Profiles contain only ordered provider IDs. Products retain ownership of
+  credentials, transports, prompts, UI, recordings, and failover policy.
+- The package continues to include the v1.0.2 adaptive speech-input surface and
+  all v1 room-agent runtime behavior.
+
+### Migration to v1.0.4
+
+Existing callers need no code change. Products that need a China-local or
+museum-local runtime can define a profile and supply concrete adapters without
+forking their room-agent logic.
+
+## v1.0.2
+
+Patch release prepared August 30, 2026. It adds a browser-safe, transport-
+neutral adaptive speech boundary primitive for hands-free room agents.
+
+- `@yugao-gaos/gaos-sdk/speech-input` emits push-to-talk-compatible
+  `segment_start` and `segment_end` events from PCM16 or level frames.
+- Products choose release duration and thresholds. A distinct assistant-
+  playback onset gate suppresses ordinary speaker echo while retaining
+  deliberate barge-in.
+- Segment cancellation preserves noise calibration; reset clears it. No audio
+  or transcript content is retained by the SDK.
+
+### Migration to v1.0.2
+
+Existing callers need no code change. Hands-free products can replace local
+RMS timers with `AdaptiveSpeechSegmenter` and map its events into their voice
+transport. Push-to-talk products can continue to produce the same boundaries
+directly.
+
 ## v1.0.1
 
 Patch release prepared August 30, 2026. It keeps all v1.0 contracts compatible

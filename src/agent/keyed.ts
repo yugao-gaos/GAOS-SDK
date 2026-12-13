@@ -1,5 +1,6 @@
 import type { SubmittedAction } from '../engine/contracts.js';
 import { locationKey } from '../engine/locations.js';
+import { copyAgentPayload } from '../engine/agent-action.js';
 import {
   isLegalAgentDecision,
   type AgentDecision,
@@ -123,8 +124,9 @@ const DEFAULT_SYSTEM_PROMPT = [
   'You are controlling a deterministic tick-based game environment.',
   'Choose exactly one entry from legalActions or systemActions.',
   'Return only JSON with this shape:',
-  '{"reasoning":"brief explanation","action":{"id":"action id","x":0,"y":0,"index":0,"boardId":"board","seat":"seat","targets":[{"container":"board","coord":[1,2]}]},"message":"optional"}',
-  'Omit x, y, index, boardId, zoneId, seat, or targets when the selected legal action does not contain it.',
+  '{"reasoning":"brief explanation","action":{"id":"action id","payload":{"type":"command"},"x":0,"y":0,"index":0,"boardId":"board","seat":"seat","targets":[{"container":"board","coord":[1,2]}]},"message":"optional"}',
+  'Copy payload exactly from the selected legal action; do not invent or alter its contents.',
+  'Omit payload, x, y, index, boardId, zoneId, seat, or targets when the selected legal action does not contain it.',
 ].join('\n');
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -209,6 +211,7 @@ export function parseAgentDecision(text: string): AgentDecision {
   if (!id?.trim()) throw new TypeError('agent decision action.id must be a non-empty string');
   const action: SubmittedAction = {
     id,
+    ...(candidate.payload !== undefined ? { payload: copyAgentPayload(candidate.payload) } : {}),
     ...(candidate.x !== undefined ? { x: optionalInteger(candidate.x, 'x') } : {}),
     ...(candidate.y !== undefined ? { y: optionalInteger(candidate.y, 'y') } : {}),
     ...(candidate.index !== undefined ? { index: optionalInteger(candidate.index, 'index') } : {}),

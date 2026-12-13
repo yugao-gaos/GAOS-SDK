@@ -35,6 +35,20 @@ The product owns observations, legal-action meaning, reward policy, and agent
 decision cadence. GAOS owns the environment lifecycle, concrete-action
 validation, deterministic transcript, and safety bounds.
 
+Default legality compares canonical JSON action values, including `payload`.
+For example, `{ id: 'Action 1', payload: { type: 'grab', entityId: 1 } }` does
+not authorize a different command under the same action id. Object key order
+does not change identity; array order and explicit `null` do. An omitted
+payload and `payload: undefined` both mean no payload. Coordinates, targets,
+and seat identity keep their existing meaning; an environment may fill its
+configured seat when the submitted action omits it.
+
+Returned concrete actions, reducer inputs, and transcript action copies have
+independent nested payloads and targets. Modifying a policy's action list does
+not modify the product's action enumeration or authorize that modification.
+The standard `act` tool and keyed model drivers preserve this JSON payload
+through parsing and reject non-JSON values before submitting an action.
+
 ## Multi-agent episodes
 
 `MultiAgentEnvironment` runs independent seat policies against one reducer.

@@ -47,7 +47,7 @@ export const GAOS_REPLAY_FORMAT_ID = 'gaos.replay' as const;
 /** Adds ordered reducer-backed interactions. */
 export const GAOS_REPLAY_INTERACTION_FORMAT_VERSION = '1.4' as const;
 /**
- * Current schema version; adds replayable host controls.
+ * Compatibility version adding replayable named system actions.
  *
  * A host control is a semantic command that changes world state but sits
  * outside the permuted `Action N` alphabet — Restart is the first. Earlier
@@ -55,7 +55,13 @@ export const GAOS_REPLAY_INTERACTION_FORMAT_VERSION = '1.4' as const;
  * within the permutation, so a transcript containing a restart failed its own
  * validator and the run could never be published.
  */
-export const GAOS_REPLAY_FORMAT_VERSION = '1.5' as const;
+export const GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION = '1.5' as const;
+/** Adds ordered control-transition records outside the gameplay tick fold. */
+export const GAOS_REPLAY_CONTROL_FORMAT_VERSION = '1.6' as const;
+/** Adds explicit non-player host control actors. */
+export const GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION = '1.7' as const;
+/** Adds explicit live-prefix completion boundaries. */
+export const GAOS_REPLAY_FORMAT_VERSION = '1.8' as const;
 /** Adds replayable open-session termination. */
 export const GAOS_REPLAY_ENDED_FORMAT_VERSION = '1.3' as const;
 /** Signed submission and per-seat audit-chain compatibility version. */
@@ -70,6 +76,9 @@ export type ReplayFormatVersion =
   | typeof GAOS_REPLAY_SIGNED_FORMAT_VERSION
   | typeof GAOS_REPLAY_ENDED_FORMAT_VERSION
   | typeof GAOS_REPLAY_INTERACTION_FORMAT_VERSION
+  | typeof GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
+  | typeof GAOS_REPLAY_CONTROL_FORMAT_VERSION
+  | typeof GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
   | typeof GAOS_REPLAY_FORMAT_VERSION;
 /** Media type used by downloads, object storage, and module manifests. */
 export const GAOS_REPLAY_MIME = 'application/vnd.gaos.replay+jsonl' as const;
@@ -118,6 +127,17 @@ export interface ReplayLevelResult {
   extensions?: JsonObject;
 }
 
+export interface ReplayPrefixCompletion {
+  kind: 'prefix';
+  /** Open tick after recorded resolutions and any same-tick controls. */
+  tick: number;
+  cursor: number;
+}
+
+export interface ReplayPrefixResult extends Omit<ReplayLevelResult, 'status'> {
+  status: 'playing';
+}
+
 export interface ReplayLevelRecord<TLevel> {
   /** Zero-based position in the pinned run. */
   index: number;
@@ -127,7 +147,9 @@ export interface ReplayLevelRecord<TLevel> {
   seed: number;
   /** Self-contained reducer input pinned at the time of play. */
   level: TLevel;
-  result: ReplayLevelResult;
+  result: ReplayLevelResult | ReplayPrefixResult;
+  /** Only the final level may close a still-playing recording prefix. */
+  completion?: ReplayPrefixCompletion;
   extensions?: JsonObject;
 }
 
@@ -272,6 +294,27 @@ export interface ReplayInteraction {
   hostTime?: number;
 }
 
+export interface ReplayControlTransition {
+  kind: 'control-transition';
+  n: number;
+  levelIndex: number;
+  tick: number;
+  cursor: number;
+  participantId: string;
+  controlId: string;
+  control: JsonValue;
+  canonicalControl: string;
+  /** Absent on historical kernel events; independently checked when present. */
+  result?: { status: 'playing' | 'won' | 'failed' | 'ended'; stars: number | null; actionsUsed: number };
+  hostTime?: number;
+}
+
+export interface ReplayHostControlTransition extends Omit<ReplayControlTransition, 'kind' | 'participantId' | 'result'> {
+  kind: 'host-control-transition';
+  actorId: string;
+  result: NonNullable<ReplayControlTransition['result']>;
+}
+
 export interface ReplayCheckpoint {
   kind: 'checkpoint';
   n: number;
@@ -329,6 +372,8 @@ export type ReplayRecord =
   | ReplayExtension
   | ReplayInterest
   | ReplayInteraction
+  | ReplayControlTransition
+  | ReplayHostControlTransition
   | ReplayCheckpoint
   | ReplayCommitMismatchAudit
   | ReplaySeatSignatureReservation;
@@ -350,7 +395,8 @@ export interface ReplayLevelInput<TLevel> {
    */
   seed?: number;
   level: TLevel;
-  result: ReplayLevelResult;
+  result: ReplayLevelResult | ReplayPrefixResult;
+  completion?: ReplayPrefixCompletion;
   extensions?: JsonObject;
 }
 
@@ -388,10 +434,17 @@ export interface CreateReplayArtifactInput<TLevel> {
   extensions?: JsonObject;
 }
 
+/** One lifted transcript row, including any RFC-010 material it carries. */
+export type TranscriptReplayAction = Omit<ReplayActionInput, 'levelIndex'>;
+
 export interface TranscriptReplayOptions {
   game: ReplayGameRef;
   levelId: string;
   levelVersion?: string | number;
+  /** RFC-010 roster; without it a converted artifact can never prove signing. */
+  seatKeys?: readonly SubmissionSeatKey[];
+  /** Required with `seatKeys`; fixes the complete signing construction. */
+  signaturePolicy?: SubmissionSignaturePolicy;
   extensions?: JsonObject;
 }
 
@@ -422,6 +475,17 @@ export interface ReplayTimeoutContext<TLevel> {
 }
 
 export interface ReplaySemanticAdapter<TLevel, TState = unknown> {
+  /** Derive a segment position from its pinned initial state/level, never its first record. */
+  initialPosition?: (state: TState, level: TLevel) => { tick: number; cursor: number };
+  applyHostControlTransition?: (
+    state: TState, control: JsonValue,
+    context: { sessionId: string; actorId: string; controlId: string; cursor: number; tick: number },
+  ) => TState;
+  applyControlTransition?: (
+    state: TState,
+    control: JsonValue,
+    context: { sessionId: string; participantId: string; controlId: string; cursor: number; tick: number },
+  ) => TState;
   commandToAction?: (
     command: JsonValue,
     context: ReplaySubmissionContext,
@@ -577,6 +641,9 @@ function isGroupedReplayVersion(value: unknown): boolean {
     || value === GAOS_REPLAY_SIGNED_FORMAT_VERSION
     || value === GAOS_REPLAY_ENDED_FORMAT_VERSION
     || value === GAOS_REPLAY_INTERACTION_FORMAT_VERSION
+    || value === GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
+    || value === GAOS_REPLAY_CONTROL_FORMAT_VERSION
+    || value === GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
     || value === GAOS_REPLAY_FORMAT_VERSION;
 }
 
@@ -584,12 +651,18 @@ function hasV12IntegritySemantics(value: unknown): boolean {
   return value === GAOS_REPLAY_SIGNED_FORMAT_VERSION
     || value === GAOS_REPLAY_ENDED_FORMAT_VERSION
     || value === GAOS_REPLAY_INTERACTION_FORMAT_VERSION
+    || value === GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
+    || value === GAOS_REPLAY_CONTROL_FORMAT_VERSION
+    || value === GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
     || value === GAOS_REPLAY_FORMAT_VERSION;
 }
 
 /** Interactions arrived in 1.4 and are still carried by every later version. */
 function supportsInteractions(value: unknown): boolean {
   return value === GAOS_REPLAY_INTERACTION_FORMAT_VERSION
+    || value === GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
+    || value === GAOS_REPLAY_CONTROL_FORMAT_VERSION
+    || value === GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
     || value === GAOS_REPLAY_FORMAT_VERSION;
 }
 
@@ -602,12 +675,18 @@ function isDeclaredHostControl(header: Record<string, unknown>, value: unknown):
 
 /** Host controls outside the action alphabet arrived in 1.5. */
 function supportsHostControls(value: unknown): boolean {
-  return value === GAOS_REPLAY_FORMAT_VERSION;
+  return value === GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
+    || value === GAOS_REPLAY_CONTROL_FORMAT_VERSION
+    || value === GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
+    || value === GAOS_REPLAY_FORMAT_VERSION;
 }
 
 function supportsEndedResult(value: unknown): boolean {
   return value === GAOS_REPLAY_ENDED_FORMAT_VERSION
     || value === GAOS_REPLAY_INTERACTION_FORMAT_VERSION
+    || value === GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
+    || value === GAOS_REPLAY_CONTROL_FORMAT_VERSION
+    || value === GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
     || value === GAOS_REPLAY_FORMAT_VERSION;
 }
 
@@ -718,6 +797,7 @@ export function createReplayArtifact<TLevel>(
       : level.seed as number,
     level: level.level,
     result: level.result,
+    ...(level.completion === undefined ? {} : { completion: { ...level.completion } }),
     ...(level.extensions === undefined ? {} : { extensions: level.extensions }),
   }));
   const declaredControls = input.systemActions ?? [];
@@ -738,8 +818,14 @@ export function createReplayArtifact<TLevel>(
     // so adding a capability does not strand readers of older artifacts. A
     // declared roster is not enough on its own: a session that could restart
     // but never did is still an ordinary artifact.
-    formatVersion: usesHostControl
+    formatVersion: levels.some((level) => level.completion !== undefined)
       ? GAOS_REPLAY_FORMAT_VERSION
+      : input.records?.some((record) => record.kind === 'host-control-transition')
+      ? GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
+      : input.records?.some((record) => record.kind === 'control-transition')
+        ? GAOS_REPLAY_CONTROL_FORMAT_VERSION
+      : usesHostControl
+        ? GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
       : input.records?.some((record) => record.kind === 'interaction')
         ? GAOS_REPLAY_INTERACTION_FORMAT_VERSION
         : GAOS_REPLAY_ENDED_FORMAT_VERSION,
@@ -776,7 +862,7 @@ export function createReplayArtifact<TLevel>(
 /** Lift an existing single-level SDK transcript into the portable envelope. */
 export function transcriptToReplayArtifact<TLevel>(
   header: TranscriptHeader<TLevel>,
-  actions: TranscriptAction[],
+  actions: TranscriptReplayAction[],
   options: TranscriptReplayOptions,
 ): ReplayArtifact<TLevel> {
   return createReplayArtifact({
@@ -798,6 +884,12 @@ export function transcriptToReplayArtifact<TLevel>(
     }],
     actions: actions.map((action) => ({ ...action, levelIndex: 0 })),
     ...(header.visibility === undefined ? {} : { visibility: header.visibility }),
+    ...(options.seatKeys === undefined
+      ? {}
+      : { seatKeys: structuredClone(options.seatKeys) as SubmissionSeatKey[] }),
+    ...(options.signaturePolicy === undefined
+      ? {}
+      : { signaturePolicy: structuredClone(options.signaturePolicy) }),
     ...(options.extensions === undefined ? {} : { extensions: options.extensions }),
   });
 }
@@ -841,7 +933,7 @@ export function validateReplayArtifact(value: unknown): string[] {
       problems.push('header.systemActions must not name alphabet actions');
     }
     if (!supportsHostControls(header['formatVersion'])) {
-      problems.push(`header.systemActions requires formatVersion ${GAOS_REPLAY_FORMAT_VERSION}`);
+      problems.push(`header.systemActions requires formatVersion ${GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION} or later`);
     }
   }
   if (header['kind'] !== 'header') problems.push('header.kind must be header');
@@ -849,6 +941,9 @@ export function validateReplayArtifact(value: unknown): string[] {
     problems.push(`header.format must be ${GAOS_REPLAY_FORMAT_ID}`);
   }
   if (header['formatVersion'] !== GAOS_REPLAY_FORMAT_VERSION
+    && header['formatVersion'] !== GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
+    && header['formatVersion'] !== GAOS_REPLAY_CONTROL_FORMAT_VERSION
+    && header['formatVersion'] !== GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION
     && header['formatVersion'] !== GAOS_REPLAY_INTERACTION_FORMAT_VERSION
     && header['formatVersion'] !== GAOS_REPLAY_ENDED_FORMAT_VERSION
     && header['formatVersion'] !== GAOS_REPLAY_SIGNED_FORMAT_VERSION
@@ -859,7 +954,7 @@ export function validateReplayArtifact(value: unknown): string[] {
       + `, ${GAOS_REPLAY_UNSIGNED_FORMAT_VERSION}, `
       + `${GAOS_REPLAY_SIGNED_FORMAT_VERSION}, `
       + `${GAOS_REPLAY_ENDED_FORMAT_VERSION}, `
-      + `${GAOS_REPLAY_INTERACTION_FORMAT_VERSION}, or ${GAOS_REPLAY_FORMAT_VERSION}`,
+      + `${GAOS_REPLAY_INTERACTION_FORMAT_VERSION}, ${GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION}, ${GAOS_REPLAY_CONTROL_FORMAT_VERSION}, ${GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION}, or ${GAOS_REPLAY_FORMAT_VERSION}`,
     );
   }
   if (header['formatVersion'] === GAOS_REPLAY_LEGACY_FORMAT_VERSION
@@ -984,6 +1079,7 @@ export function validateReplayArtifact(value: unknown): string[] {
         'seed',
         'level',
         'result',
+        'completion',
         'extensions',
       ], `level ${index}`, problems);
       if (candidate['index'] !== index) {
@@ -1014,6 +1110,19 @@ export function validateReplayArtifact(value: unknown): string[] {
       if (candidate['extensions'] !== undefined && !isRecord(candidate['extensions'])) {
         problems.push(`level ${index} extensions must be an object`);
       }
+      const completion = candidate['completion'];
+      if (completion !== undefined) {
+        if (header['formatVersion'] !== GAOS_REPLAY_FORMAT_VERSION) problems.push(`level ${index} prefix requires formatVersion ${GAOS_REPLAY_FORMAT_VERSION}`);
+        if (index !== levels.length - 1) problems.push(`level ${index} prefix must be the final level`);
+        if (!Array.isArray(value['records'])) problems.push(`level ${index} prefix requires records`);
+        if (!isRecord(completion)) problems.push(`level ${index} completion must be an object`);
+        else {
+          rejectUnknownProperties(completion, ['kind', 'tick', 'cursor'], `level ${index} completion`, problems);
+          if (completion['kind'] !== 'prefix' || !validNonNegativeInteger(completion['tick']) || !validNonNegativeInteger(completion['cursor'])) {
+            problems.push(`level ${index} completion must be a prefix with non-negative safe tick and cursor`);
+          }
+        }
+      }
       const result = candidate['result'];
       if (!isRecord(result)) {
         problems.push(`level ${index} result must be an object`);
@@ -1024,7 +1133,9 @@ export function validateReplayArtifact(value: unknown): string[] {
           `level ${index} result`,
           problems,
         );
-        if (result['status'] !== 'won'
+        if (completion !== undefined && result['status'] !== 'playing') problems.push(`level ${index} prefix result must be playing`);
+        if (!(completion !== undefined && result['status'] === 'playing')
+          && result['status'] !== 'won'
           && result['status'] !== 'failed'
           && (!supportsEndedResult(header['formatVersion'])
             || result['status'] !== 'ended')) {
@@ -1313,6 +1424,7 @@ export function validateReplayArtifact(value: unknown): string[] {
       const recordTicks = new Map<number, number>();
       const permutation = validatePermutation(header['perm']) ? header['perm'] as number[] : [];
       const submissionIdentities = new Set<string>();
+      const hostControlIdentities = new Set<string>();
       const registerSubmissionIdentity = (
         levelIndex: unknown,
         participantId: unknown,
@@ -1484,6 +1596,15 @@ export function validateReplayArtifact(value: unknown): string[] {
           problems.push(`record at index ${index} must be an object`);
           continue;
         }
+        const recordLevel = Array.isArray(levels) && validNonNegativeInteger(record['levelIndex']) ? levels[record['levelIndex']] : undefined;
+        const completion = isRecord(recordLevel) ? recordLevel['completion'] : undefined;
+        if (isRecord(completion)) {
+          for (const field of ['tick', 'cursor'] as const) {
+            if (validNonNegativeInteger(record[field]) && validNonNegativeInteger(completion[field]) && record[field] > completion[field]) {
+              problems.push(`record ${index} ${field} exceeds prefix completion`);
+            }
+          }
+        }
         if (record['n'] !== index) {
           problems.push(`record at index ${index} must declare sequence number ${index}`);
         }
@@ -1511,6 +1632,8 @@ export function validateReplayArtifact(value: unknown): string[] {
           'extension',
           'interest',
           'interaction',
+          'control-transition',
+          'host-control-transition',
           'checkpoint',
           'commit-mismatch',
           'seat-signature',
@@ -1583,6 +1706,8 @@ export function validateReplayArtifact(value: unknown): string[] {
             'sig',
           ],
           checkpoint: [...common, 'tick', 'digest'],
+          'control-transition': [...common, 'tick', 'cursor', 'participantId', 'controlId', 'control', 'canonicalControl', 'result'],
+          'host-control-transition': [...common, 'tick', 'cursor', 'actorId', 'controlId', 'control', 'canonicalControl', 'result'],
           'commit-mismatch': [
             ...common,
             'tick',
@@ -1725,6 +1850,40 @@ export function validateReplayArtifact(value: unknown): string[] {
           }
           if (!isRecord(record['record'])) {
             problems.push(`extension ${index} record must be an object`);
+          }
+        } else if (kind === 'control-transition' || kind === 'host-control-transition') {
+          const host = kind === 'host-control-transition';
+          const identityField = host ? 'actorId' : 'participantId';
+          if (host && Number.isSafeInteger(record['levelIndex']) && typeof record['actorId'] === 'string' && typeof record['controlId'] === 'string') {
+            const key = canonicalJson([record['levelIndex'], record['actorId'], record['controlId']]);
+            if (hostControlIdentities.has(key)) problems.push(`host-control-transition ${index} reuses a control identity`);
+            hostControlIdentities.add(key);
+          } else if (!host) registerSubmissionIdentity(record['levelIndex'], record['participantId'], record['controlId'], `${kind} ${index}`);
+          if (header['formatVersion'] !== GAOS_REPLAY_FORMAT_VERSION
+            && header['formatVersion'] !== GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION
+            && (host || header['formatVersion'] !== GAOS_REPLAY_CONTROL_FORMAT_VERSION)) {
+            problems.push(`${kind} ${index} requires formatVersion ${host ? GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION : GAOS_REPLAY_CONTROL_FORMAT_VERSION}`);
+          }
+          if (!validNonNegativeInteger(record['tick']) || !validNonNegativeInteger(record['cursor'])) {
+            problems.push(`control-transition ${index} tick and cursor must be non-negative safe integers`);
+          }
+          for (const field of [identityField, 'controlId'] as const) {
+            if (typeof record[field] !== 'string' || !(record[field] as string).trim()) {
+              problems.push(`control-transition ${index} ${field} must be a non-empty string`);
+            }
+          }
+          try {
+            if (!Object.hasOwn(record, 'control') || canonicalJson(record['control'] as JsonValue) !== record['canonicalControl']) {
+              problems.push(`control-transition ${index} canonicalControl does not match control`);
+            }
+          } catch { problems.push(`control-transition ${index} control must contain plain JSON`); }
+          if (host || record['result'] !== undefined) {
+            const result = record['result'];
+            if (!isRecord(result) || !['playing', 'won', 'failed', 'ended'].includes(String(result['status']))
+              || !(result['stars'] === null || validNonNegativeInteger(result['stars']))
+              || !validNonNegativeInteger(result['actionsUsed'])) {
+              problems.push(`control-transition ${index} result is invalid`);
+            } else rejectUnknownProperties(result, ['status', 'stars', 'actionsUsed'], `control-transition ${index} result`, problems);
           }
         } else if (kind === 'interaction') {
           registerSubmissionIdentity(
@@ -1952,7 +2111,10 @@ export function parseReplayJsonl<TLevel = unknown>(jsonl: string): ReplayArtifac
   const stream = parsed.slice(1);
   const hasGroupedRecords = isRecord(header)
     && isGroupedReplayVersion(header['formatVersion'])
-    && stream.some((record) => isRecord(record) && record['kind'] !== 'action');
+    && (stream.some((record) => isRecord(record) && record['kind'] !== 'action')
+      // A prefix declares a grouped stream even before its first record.
+      || (Array.isArray(header['levels']) && header['levels'].some((level: unknown) =>
+        isRecord(level) && isRecord(level['completion']) && level['completion']['kind'] === 'prefix')));
   const projectedActions = projectRecordActions(stream);
   const artifact = {
     header,
@@ -2536,7 +2698,41 @@ interface RecordedCommitment {
   revealed: boolean;
 }
 
-function recheckGroupedLevel<
+export interface ReplayLevelStep<TState> {
+  /** Caller-owned simulation state. Do not mutate it while continuing this cursor. */
+  state: TState;
+  record: ReplayRecord;
+  cursor: number;
+  tick: number;
+}
+
+export interface ReplayLevelCompletion<TState> {
+  state: TState;
+  check: RecheckResult;
+}
+
+/**
+ * Step the same ordered fold used by the verifier, including interactions,
+ * controls and commitment/reveal state. Completion checks the recorded result;
+ * a partial cursor is playback, not a verification verdict. For a seek, restore
+ * the initial state and create a new cursor; record positions distinguish
+ * multiple transitions at one tick. Artifact bytes are copied at construction.
+ */
+export function createReplayLevelCursor<TLevel, TState, TView extends SessionView>(
+  artifact: ReplayArtifact<TLevel>,
+  levelIndex: number,
+  reducer: Reducer<TLevel, TState, TView>,
+  options: { semanticAdapter?: ReplaySemanticAdapter<TLevel, TState>; initialState?: TState } = {},
+): Generator<ReplayLevelStep<TState>, ReplayLevelCompletion<TState>, void> {
+  const problems = validateReplayArtifact(artifact);
+  if (problems.length) throw new ReplayFormatError(problems);
+  const copied = structuredClone(artifact);
+  const level = copied.header.levels[levelIndex];
+  if (!Number.isSafeInteger(levelIndex) || !level) throw new RangeError('replay levelIndex is invalid');
+  return replayGroupedLevel(copied, level, reducer, options.semanticAdapter, new Map(), options.initialState);
+}
+
+function* replayGroupedLevel<
   TLevel,
   TState,
   TView extends SessionView,
@@ -2546,18 +2742,28 @@ function recheckGroupedLevel<
   reducer: Reducer<TLevel, TState, TView>,
   adapter: ReplaySemanticAdapter<TLevel, TState> | undefined,
   seenSalts: Map<string, { identity: string; location: string }>,
-): RecheckResult {
+  initialState?: TState,
+  emitSteps = true,
+): Generator<ReplayLevelStep<TState>, ReplayLevelCompletion<TState>, void> {
   const problems: string[] = [];
   const diagnostics: string[] = [];
   const commitments = new Map<string, RecordedCommitment>();
   const nextCommitmentId = new Map<string, number>();
   const seenMismatchSubmissionIds = new Set<string>();
   let lastResolutionTick: number | undefined;
-  let state = reducer.init(level.level, level.seed);
-  let cursor = 0;
-  const records = (artifact.records ?? []).filter(
+  let state = initialState === undefined ? reducer.init(level.level, level.seed) : initialState;
+  const position = adapter?.initialPosition?.(state, level.level);
+  if (position && (!Number.isSafeInteger(position.tick) || position.tick < 0
+    || !Number.isSafeInteger(position.cursor) || position.cursor < 0)) {
+    throw new RangeError('replay initial position must contain non-negative safe integers');
+  }
+  let cursor = position?.cursor ?? 0;
+  let openTick: number | undefined = position?.tick;
+  const records = (artifact.records ?? artifact.actions).filter(
     (record) => record.levelIndex === level.index,
   );
+  const hasControls = records.some((record) => record.kind === 'control-transition' || record.kind === 'host-control-transition');
+  if (hasControls || level.completion) openTick ??= 0;
   const noteSalt = (salt: string, identity: string, location: string): void => {
     const prior = seenSalts.get(salt);
     if (prior && prior.identity !== identity) {
@@ -2568,7 +2774,45 @@ function recheckGroupedLevel<
       seenSalts.set(salt, { identity, location });
     }
   };
+  const step = (record: ReplayRecord): ReplayLevelStep<TState> => ({
+    state, record: structuredClone(record), cursor, tick: openTick ?? 0,
+  });
+  const resultFor = () => {
+    const view = reducer.replayMetrics === undefined ? reducer.view(state) : (reducer.sessionView?.(state) ?? reducer.view(state));
+    return { status: view.status, stars: view.stars ?? null, actionsUsed: replayMetricsFor(reducer, state, view as TView).actionsUsed };
+  };
   for (const record of records) {
+    if ((hasControls || position || level.completion) && (record.kind === 'control-transition' || record.kind === 'host-control-transition' || record.kind === 'interaction')) {
+      openTick ??= record.tick;
+      if (record.cursor !== cursor || record.tick !== openTick) {
+        problems.push(`${record.kind} ${record.n} must match open cursor ${cursor} and tick ${openTick}`);
+        break;
+      }
+      if ((reducer.sessionView?.(state) ?? reducer.view(state)).status !== 'playing') {
+        problems.push(`${record.kind} ${record.n} appears after terminal state`);
+        break;
+      }
+    }
+    if (record.kind === 'control-transition' || record.kind === 'host-control-transition') {
+      if (record.kind === 'host-control-transition' ? !adapter?.applyHostControlTransition : !adapter?.applyControlTransition) {
+        problems.push(`${record.kind} ${record.n} requires a historical control adapter`);
+        break;
+      }
+      try {
+        const context = { sessionId: artifact.header.sessionId, controlId: record.controlId, cursor: record.cursor, tick: record.tick };
+        state = record.kind === 'host-control-transition'
+          ? adapter!.applyHostControlTransition!(state, structuredClone(record.control), { ...context, actorId: record.actorId })
+          : adapter!.applyControlTransition!(state, structuredClone(record.control), { ...context, participantId: record.participantId });
+        if (record.result !== undefined && canonicalJson(record.result) !== canonicalJson(resultFor())) {
+          problems.push(`control-transition ${record.n} result does not match replayed state`);
+        }
+      } catch (error) {
+        problems.push(`control-transition ${record.n} rejected on replay: ${error instanceof Error ? error.message : String(error)}`);
+      }
+      if (problems.length) break;
+      if (emitSteps) yield step(record);
+      continue;
+    }
     if (record.kind === 'interaction') {
       if (record.cursor !== cursor) {
         problems.push(
@@ -2603,6 +2847,8 @@ function recheckGroupedLevel<
           + `${error instanceof Error ? error.message : String(error)}`,
         );
       }
+      if (problems.length) break;
+      if (emitSteps) yield step(record);
       continue;
     }
     const resolution: ReplayResolution | undefined = record.kind === 'resolution'
@@ -2617,6 +2863,7 @@ function recheckGroupedLevel<
           inputs: [{
             wireId: record.wireId,
             canonicalId: record.canonicalId,
+            ...(record.payload === undefined ? {} : { payload: record.payload }),
             ...(record.x === undefined ? {} : { x: record.x }),
             ...(record.y === undefined ? {} : { y: record.y }),
             ...(record.index === undefined ? {} : { index: record.index }),
@@ -2633,8 +2880,12 @@ function recheckGroupedLevel<
         }
         : undefined;
     if (resolution) {
-      if (reducer.view(state).status !== 'playing') {
+      if ((reducer.sessionView?.(state) ?? reducer.view(state)).status !== 'playing') {
         problems.push(`resolution ${resolution.n} appears after terminal state`);
+        break;
+      }
+      if ((hasControls || position || level.completion) && openTick !== undefined && resolution.tick !== openTick) {
+        problems.push(`resolution ${resolution.n} tick ${resolution.tick} must match open tick ${openTick}`);
         break;
       }
       const inputs: SubmittedAction[] = [];
@@ -2730,6 +2981,7 @@ function recheckGroupedLevel<
       try {
         state = advanceTick(reducer, state, inputs);
         lastResolutionTick = resolution.tick;
+        openTick = resolution.tick + 1;
         cursor++;
       } catch (error) {
         problems.push(
@@ -2812,15 +3064,20 @@ function recheckGroupedLevel<
         }
       }
     }
+    if (problems.length) break;
+    if (emitSteps) yield step(record);
   }
-  const view = reducer.view(state);
+  const view = reducer.replayMetrics === undefined ? reducer.view(state) : (reducer.sessionView?.(state) ?? reducer.view(state));
   let actionsUsed = -1;
   try {
-    actionsUsed = replayMetricsFor(reducer, state, view).actionsUsed;
+    actionsUsed = replayMetricsFor(reducer, state, view as TView).actionsUsed;
   } catch (error) {
     problems.push(
       `replay metrics: ${error instanceof Error ? error.message : String(error)}`,
     );
+  }
+  if (level.completion && (cursor !== level.completion.cursor || openTick !== level.completion.tick)) {
+    problems.push(`prefix completion must match open cursor ${cursor} and tick ${openTick}`);
   }
   if (view.status !== level.result.status) {
     problems.push(`status: recorded ${level.result.status}, replayed ${view.status}`);
@@ -2833,7 +3090,7 @@ function recheckGroupedLevel<
       `actionsUsed: recorded ${level.result.actionsUsed}, replayed ${actionsUsed}`,
     );
   }
-  return {
+  return { state, check: {
     ok: problems.length === 0,
     problems,
     diagnostics,
@@ -2842,7 +3099,20 @@ function recheckGroupedLevel<
       stars: view.stars ?? null,
       actionsUsed,
     },
-  };
+  } };
+}
+
+function recheckGroupedLevel<TLevel, TState, TView extends SessionView>(
+  artifact: ReplayArtifact<TLevel>,
+  level: ReplayLevelRecord<TLevel>,
+  reducer: Reducer<TLevel, TState, TView>,
+  adapter: ReplaySemanticAdapter<TLevel, TState> | undefined,
+  seenSalts: Map<string, { identity: string; location: string }>,
+): RecheckResult {
+  const cursor = replayGroupedLevel(artifact, level, reducer, adapter, seenSalts, undefined, false);
+  let next = cursor.next();
+  while (!next.done) next = cursor.next();
+  return next.value.check;
 }
 
 /**
@@ -2950,7 +3220,8 @@ export function recheckReplayArtifact<
           level: level.level,
           seed: level.seed,
           perm: artifact.header.perm,
-          status: level.result.status,
+          // Validation requires grouped records for every playing prefix.
+          status: (level.result as ReplayLevelResult).status,
           stars: level.result.stars,
           actionsUsed: level.result.actionsUsed,
           ...(artifact.header.visibility === undefined
@@ -3000,12 +3271,16 @@ export function recheckReplayArtifact<
     || semantics.timeouts === 'failed';
   const semanticsUnavailable = semantics.submissions === 'unavailable'
     || semantics.timeouts === 'unavailable';
+  const unsignedControls = artifact.records?.some((record) => record.kind === 'control-transition' || record.kind === 'host-control-transition') ?? false;
+  if (unsignedControls) diagnostics.push(
+    'control-transition records were replayed but are not authenticated by gameplay submission signatures; control provenance is unverifiable',
+  );
   return {
     ok: problems.length === 0,
     verdict: problems.length > 0 || signatures.problems.length > 0
       || signatures.state === 'partial' || semanticsRejected
       ? 'rejected'
-      : signatures.state === 'signed' && !semanticsUnavailable
+      : signatures.state === 'signed' && !semanticsUnavailable && !unsignedControls
         ? 'trusted'
         : 'unverifiable',
     signatures,

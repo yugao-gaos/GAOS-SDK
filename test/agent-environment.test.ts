@@ -171,7 +171,7 @@ describe('agent tool adapter', () => {
         properties: { action: { properties: Record<string, unknown> } };
       };
     expect(Object.keys(actSchema.properties.action.properties)).toEqual([
-      'id', 'x', 'y', 'index', 'boardId', 'zoneId', 'seat', 'targets',
+      'id', 'payload', 'x', 'y', 'index', 'boardId', 'zoneId', 'seat', 'targets',
     ]);
     expect(tools.call('reset', { seed: 7 })).toMatchObject({ info: { seed: 7 } });
     expect(tools.call('act', { action: { id: 'jump', index: 2 } }))

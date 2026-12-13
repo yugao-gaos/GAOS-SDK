@@ -6,6 +6,7 @@ import type {
 } from './contracts.js';
 import { advanceTick } from './contracts.js';
 import { enumerateActions } from './solver.js';
+import { agentActionKey as actionKey, copyAgentAction as copyAction } from './agent-action.js';
 
 export const MULTI_AGENT_TRANSCRIPT_VERSION = '1.1' as const;
 
@@ -108,18 +109,6 @@ function compareText(left: string, right: string): number {
   return left < right ? -1 : left > right ? 1 : 0;
 }
 
-function copyAction(action: SubmittedAction): SubmittedAction {
-  return {
-    ...action,
-    ...(action.targets ? {
-      targets: action.targets.map((target) => ({
-        container: target.container,
-        coord: Array.isArray(target.coord) ? [...target.coord] : target.coord,
-      })),
-    } : {}),
-  };
-}
-
 function copyOutcome(outcome: Outcome): Outcome {
   return outcome.kind === 'ongoing'
     ? { kind: 'ongoing' }
@@ -128,22 +117,6 @@ function copyOutcome(outcome: Outcome): Outcome {
       ranking: outcome.ranking.map((entry) => ({ ...entry })),
       ...(outcome.reason !== undefined ? { reason: outcome.reason } : {}),
     };
-}
-
-function actionKey(action: SubmittedAction, hostedSeat?: string): string {
-  const normalized = hostedSeat && action.seat === hostedSeat
-    ? { ...action, seat: undefined }
-    : action;
-  return JSON.stringify({
-    id: normalized.id,
-    ...(normalized.x !== undefined ? { x: normalized.x } : {}),
-    ...(normalized.y !== undefined ? { y: normalized.y } : {}),
-    ...(normalized.index !== undefined ? { index: normalized.index } : {}),
-    ...(normalized.boardId !== undefined ? { boardId: normalized.boardId } : {}),
-    ...(normalized.zoneId !== undefined ? { zoneId: normalized.zoneId } : {}),
-    ...(normalized.seat !== undefined ? { seat: normalized.seat } : {}),
-    ...(normalized.targets !== undefined ? { targets: normalized.targets } : {}),
-  });
 }
 
 function defaultSnapshot<T>(value: T, label: string): T {
@@ -445,9 +418,9 @@ export class MultiAgentEnvironment<
         return [seat, {
           seat,
           observation: view,
-          legalActions: isParticipating ? this.actionsFor(view) : [],
+          legalActions: isParticipating ? this.actionsFor(view).map(copyAction) : [],
           systemActions: isParticipating && view.systemActions
-            ? enumerateActions({ ...view, actions: view.systemActions })
+            ? enumerateActions({ ...view, actions: view.systemActions }).map(copyAction)
             : [],
           participating: isParticipating,
           reward: this.lastRewards[seat]!,

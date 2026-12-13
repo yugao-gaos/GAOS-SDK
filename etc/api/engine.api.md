@@ -624,6 +624,12 @@ export interface CreateReplayArtifactInput<TLevel> {
 }
 
 // @public
+export function createReplayLevelCursor<TLevel, TState, TView extends SessionView>(artifact: ReplayArtifact<TLevel>, levelIndex: number, reducer: Reducer<TLevel, TState, TView>, options?: {
+    semanticAdapter?: ReplaySemanticAdapter<TLevel, TState>;
+    initialState?: TState;
+}): Generator<ReplayLevelStep<TState>, ReplayLevelCompletion<TState>, void>;
+
+// @public
 export function createSquareLayout(options: SquareLayoutOptions): BoardLayout<Cell>;
 
 // @public
@@ -728,6 +734,9 @@ export interface DeckViolation {
 export type DeckViolationCode = 'duplicate_entry' | 'total_size_below_min' | 'total_size_above_max' | 'copies_limit_exceeded' | 'tag_count_below_min' | 'tag_count_above_max' | 'faction_not_allowed' | 'too_many_factions';
 
 // @public
+export function defineDie<T extends readonly DieFace[]>(faces: T): DieDefinition<T[number]['value']>;
+
+// @public
 export function defineResources<const T extends Record<string, ResourceDefinition>>(definitions: T): Readonly<T>;
 
 // @public
@@ -735,6 +744,31 @@ export function defineZones(zones: ZoneCollection): ZoneCollection;
 
 // @public
 export function deriveSeatView<TCell, TEntry = unknown, TEntity = BoardEntityView<TCell>, TView extends TickView<unknown, unknown> = TickView<unknown, unknown>>(fullView: TView, policies: InformationPartitionPolicies<TCell, TEntry, TEntity>, seat: string): TView;
+
+// @public (undocumented)
+export interface DieDefinition<T extends DieValue = DieValue> {
+    readonly faces: readonly DieFace<T>[];
+}
+
+// @public (undocumented)
+export interface DieFace<T extends DieValue = DieValue> {
+    readonly id: string;
+    // (undocumented)
+    readonly value: T;
+}
+
+// @public (undocumented)
+export interface DieRollResult<T extends DieValue = DieValue> {
+    // (undocumented)
+    readonly faceId: string;
+    // (undocumented)
+    readonly faceIndex: number;
+    // (undocumented)
+    readonly value: T;
+}
+
+// @public (undocumented)
+export type DieValue = number | string;
 
 // @public (undocumented)
 export interface DirectedTransportOccupant {
@@ -961,6 +995,9 @@ export interface GameObserver<TState, TObservation, TInformationState = never> {
 export type GameTransform = 'simultaneous-to-sequential' | 'repeated-game' | 'start-from-state' | 'cooperative-centralized-view' | 'utility-normalization';
 
 // @public
+export const GAOS_REPLAY_CONTROL_FORMAT_VERSION: "1.6";
+
+// @public
 export const GAOS_REPLAY_DERIVED_SEEDS: "gaos.run-level-seed.v1";
 
 // @public
@@ -973,7 +1010,10 @@ export const GAOS_REPLAY_EXTENSION: "gaos-replay.jsonl";
 export const GAOS_REPLAY_FORMAT_ID: "gaos.replay";
 
 // @public
-export const GAOS_REPLAY_FORMAT_VERSION: "1.5";
+export const GAOS_REPLAY_FORMAT_VERSION: "1.8";
+
+// @public
+export const GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION: "1.7";
 
 // @public
 export const GAOS_REPLAY_INTERACTION_FORMAT_VERSION: "1.4";
@@ -993,6 +1033,9 @@ export const GAOS_REPLAY_MIME: "application/vnd.gaos.replay+jsonl";
 
 // @public
 export const GAOS_REPLAY_SIGNED_FORMAT_VERSION: "1.2";
+
+// @public
+export const GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION: "1.5";
 
 // @public
 export const GAOS_REPLAY_UNSIGNED_FORMAT_VERSION: "1.1";
@@ -1104,6 +1147,32 @@ export interface HexAxialLayoutOptions {
     // (undocumented)
     contains(cell: Cell): boolean;
 }
+
+// @public (undocumented)
+interface HostControlTransitionContext {
+    // (undocumented)
+    readonly actorId: string;
+    // (undocumented)
+    readonly controlId: string;
+    // (undocumented)
+    readonly cursor: number;
+    // (undocumented)
+    readonly sessionId: string;
+    // (undocumented)
+    readonly tick: number;
+}
+
+// @public (undocumented)
+interface HostControlTransitionInput {
+    actorId: string;
+    // (undocumented)
+    control: JsonValue;
+    // (undocumented)
+    controlId: string;
+}
+
+// @public (undocumented)
+type HostControlTransitionReducer<TState> = (state: TState, control: JsonValue, context: HostControlTransitionContext) => TState;
 
 // @public (undocumented)
 export interface InformationLeakCheckOptions<TState, TObservation> {
@@ -2065,6 +2134,35 @@ export interface ReplayCommitMismatchAudit {
 }
 
 // @public (undocumented)
+export interface ReplayControlTransition {
+    // (undocumented)
+    canonicalControl: string;
+    // (undocumented)
+    control: JsonValue;
+    // (undocumented)
+    controlId: string;
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    hostTime?: number;
+    // (undocumented)
+    kind: 'control-transition';
+    // (undocumented)
+    levelIndex: number;
+    // (undocumented)
+    n: number;
+    // (undocumented)
+    participantId: string;
+    result?: {
+        status: 'playing' | 'won' | 'failed' | 'ended';
+        stars: number | null;
+        actionsUsed: number;
+    };
+    // (undocumented)
+    tick: number;
+}
+
+// @public (undocumented)
 export interface ReplayExtension {
     hostTime?: number;
     // (undocumented)
@@ -2087,7 +2185,7 @@ export class ReplayFormatError extends Error {
 }
 
 // @public (undocumented)
-export type ReplayFormatVersion = typeof GAOS_REPLAY_LEGACY_FORMAT_VERSION | typeof GAOS_REPLAY_UNSIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_SIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_ENDED_FORMAT_VERSION | typeof GAOS_REPLAY_INTERACTION_FORMAT_VERSION | typeof GAOS_REPLAY_FORMAT_VERSION;
+export type ReplayFormatVersion = typeof GAOS_REPLAY_LEGACY_FORMAT_VERSION | typeof GAOS_REPLAY_UNSIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_SIGNED_FORMAT_VERSION | typeof GAOS_REPLAY_ENDED_FORMAT_VERSION | typeof GAOS_REPLAY_INTERACTION_FORMAT_VERSION | typeof GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION | typeof GAOS_REPLAY_CONTROL_FORMAT_VERSION | typeof GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION | typeof GAOS_REPLAY_FORMAT_VERSION;
 
 // @public
 export interface ReplayGameRef {
@@ -2129,6 +2227,16 @@ export interface ReplayHeader<TLevel> {
     totals: ReplayTotals;
     // (undocumented)
     visibility?: TranscriptVisibility;
+}
+
+// @public (undocumented)
+export interface ReplayHostControlTransition extends Omit<ReplayControlTransition, 'kind' | 'participantId' | 'result'> {
+    // (undocumented)
+    actorId: string;
+    // (undocumented)
+    kind: 'host-control-transition';
+    // (undocumented)
+    result: NonNullable<ReplayControlTransition['result']>;
 }
 
 // @public (undocumented)
@@ -2194,7 +2302,17 @@ interface ReplayInterest {
 }
 
 // @public (undocumented)
+export interface ReplayLevelCompletion<TState> {
+    // (undocumented)
+    check: RecheckResult;
+    // (undocumented)
+    state: TState;
+}
+
+// @public (undocumented)
 export interface ReplayLevelInput<TLevel> {
+    // (undocumented)
+    completion?: ReplayPrefixCompletion;
     // (undocumented)
     extensions?: JsonObject;
     // (undocumented)
@@ -2202,7 +2320,7 @@ export interface ReplayLevelInput<TLevel> {
     // (undocumented)
     level: TLevel;
     // (undocumented)
-    result: ReplayLevelResult;
+    result: ReplayLevelResult | ReplayPrefixResult;
     seed?: number;
     // (undocumented)
     version?: string | number;
@@ -2222,6 +2340,7 @@ export interface ReplayLevelRecheck {
 
 // @public (undocumented)
 export interface ReplayLevelRecord<TLevel> {
+    completion?: ReplayPrefixCompletion;
     // (undocumented)
     extensions?: JsonObject;
     // (undocumented)
@@ -2229,7 +2348,7 @@ export interface ReplayLevelRecord<TLevel> {
     index: number;
     level: TLevel;
     // (undocumented)
-    result: ReplayLevelResult;
+    result: ReplayLevelResult | ReplayPrefixResult;
     seed: number;
     // (undocumented)
     version?: string | number;
@@ -2246,6 +2365,17 @@ export interface ReplayLevelResult {
     status: 'won' | 'failed' | 'ended';
 }
 
+// @public (undocumented)
+export interface ReplayLevelStep<TState> {
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    record: ReplayRecord;
+    state: TState;
+    // (undocumented)
+    tick: number;
+}
+
 // @public
 export interface ReplayMetrics {
     // (undocumented)
@@ -2256,7 +2386,22 @@ export interface ReplayMetrics {
 export function replayMetricsFor<TLevel, TState, TView extends SessionView>(reducer: Reducer<TLevel, TState, TView>, state: TState, view?: TView): ReplayMetrics;
 
 // @public (undocumented)
-export type ReplayRecord = ReplayAction | ReplayResolution | ReplayTimeout | ReplayExtension | ReplayInterest | ReplayInteraction | ReplayCheckpoint | ReplayCommitMismatchAudit | ReplaySeatSignatureReservation;
+export interface ReplayPrefixCompletion {
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    kind: 'prefix';
+    tick: number;
+}
+
+// @public (undocumented)
+export interface ReplayPrefixResult extends Omit<ReplayLevelResult, 'status'> {
+    // (undocumented)
+    status: 'playing';
+}
+
+// @public (undocumented)
+export type ReplayRecord = ReplayAction | ReplayResolution | ReplayTimeout | ReplayExtension | ReplayInterest | ReplayInteraction | ReplayControlTransition | ReplayHostControlTransition | ReplayCheckpoint | ReplayCommitMismatchAudit | ReplaySeatSignatureReservation;
 
 // @public (undocumented)
 export interface ReplayReducerContext<TLevel> {
@@ -2349,6 +2494,22 @@ export type ReplaySeedPolicy = 'explicit' | typeof GAOS_REPLAY_DERIVED_SEEDS;
 // @public (undocumented)
 export interface ReplaySemanticAdapter<TLevel, TState = unknown> {
     // (undocumented)
+    applyControlTransition?: (state: TState, control: JsonValue, context: {
+        sessionId: string;
+        participantId: string;
+        controlId: string;
+        cursor: number;
+        tick: number;
+    }) => TState;
+    // (undocumented)
+    applyHostControlTransition?: (state: TState, control: JsonValue, context: {
+        sessionId: string;
+        actorId: string;
+        controlId: string;
+        cursor: number;
+        tick: number;
+    }) => TState;
+    // (undocumented)
     classifyCommand?: (state: TState, command: JsonValue, context: ReplaySubmissionContext) => {
         kind: 'interaction';
         state: TState;
@@ -2358,6 +2519,10 @@ export interface ReplaySemanticAdapter<TLevel, TState = unknown> {
     };
     // (undocumented)
     commandToAction?: (command: JsonValue, context: ReplaySubmissionContext) => SubmittedAction;
+    initialPosition?: (state: TState, level: TLevel) => {
+        tick: number;
+        cursor: number;
+    };
     // (undocumented)
     timeoutToAction?: (context: ReplayTimeoutContext<TLevel>, timeout: ReplayTimeout) => SubmittedAction;
 }
@@ -2715,6 +2880,118 @@ export function revelationsForSeat<TValue>(revelations: readonly InformationReve
 // @public
 export function roll(seed: number, eventKey: string): number;
 
+// @public (undocumented)
+export interface RollbackCheckpoint<T> {
+    // (undocumented)
+    controls: RollbackControl[];
+    // (undocumented)
+    cursor: number;
+    // (undocumented)
+    inputs: RollbackInput[];
+    // (undocumented)
+    nextTick: number;
+    // (undocumented)
+    sessionId?: string;
+    state: T;
+}
+
+// @public (undocumented)
+export interface RollbackControl extends HostControlTransitionInput {
+    sequence: number;
+    // (undocumented)
+    tick: number;
+}
+
+// @public (undocumented)
+export interface RollbackInput extends LockstepInput {
+    id: string;
+    sequence: number;
+}
+
+// @public
+export type RollbackRecord = {
+    kind: 'host-control-transition';
+    control: RollbackControl;
+    context: HostControlTransitionContext;
+    result: ReplayHostControlTransition['result'];
+} | {
+    kind: 'resolution';
+    tick: number;
+    cursor: number;
+    inputs: RollbackInput[];
+    actions: SubmittedAction[];
+    result: ReplayHostControlTransition['result'];
+};
+
+// @public (undocumented)
+export interface RollbackSubmissionResult {
+    // (undocumented)
+    fromTick?: number;
+    // (undocumented)
+    nextTick: number;
+    // (undocumented)
+    retentionFloor: number;
+    // (undocumented)
+    status: 'recorded' | 'duplicate' | 'resimulated' | 'resync_required';
+}
+
+// @public
+export class RollbackTimeline<TLevel, TState, TView extends SessionView, TSnapshot> {
+    constructor(options: RollbackTimelineOptions<TLevel, TState, TView, TSnapshot>);
+    advanceThrough(throughTick: number): TState;
+    checkpoint<T>(serialize: (state: TState) => T): RollbackCheckpoint<T>;
+    // (undocumented)
+    controls(): readonly RollbackControl[];
+    // (undocumented)
+    get cursor(): number;
+    // (undocumented)
+    dispose(): void;
+    // (undocumented)
+    inputs(): readonly RollbackInput[];
+    // (undocumented)
+    readonly maxFutureTicks: number;
+    // (undocumented)
+    readonly maxRollbackTicks: number;
+    // (undocumented)
+    get nextTick(): number;
+    records(): readonly RollbackRecord[];
+    reset(nextTick?: number, state?: TState, cursor?: number): void;
+    // (undocumented)
+    get retentionFloor(): number;
+    get state(): TState;
+    // (undocumented)
+    submit(input: RollbackInput): RollbackSubmissionResult;
+    // (undocumented)
+    submitControl(control: RollbackControl): RollbackSubmissionResult;
+    trimBefore(tick: number): void;
+}
+
+// @public (undocumented)
+export interface RollbackTimelineOptions<TLevel, TState, TView extends SessionView, TSnapshot> {
+    // (undocumented)
+    applyEmptyTick?(state: TState, tick: number): TState;
+    applyHostControlTransition?: HostControlTransitionReducer<TState>;
+    capture(state: TState): TSnapshot;
+    // (undocumented)
+    initialCursor?: number;
+    // (undocumented)
+    initialTick?: number;
+    // (undocumented)
+    maxFutureTicks?: number;
+    // (undocumented)
+    maxRollbackTicks?: number;
+    // (undocumented)
+    reducer: Reducer<TLevel, TState, TView>;
+    release?(snapshot: TSnapshot): void;
+    restore(state: TState, snapshot: TSnapshot): TState;
+    sessionId?: string;
+    // (undocumented)
+    state: TState;
+}
+
+// @public
+export function rollDie<T extends DieValue>(die: DieDefinition<T>, random: () => number): DieRollResult<T>;
+
 // @public
 export function runAgentEpisode<TLevel, TState, TView extends TickView<unknown, unknown>>(environment: AgentEnvironment<TLevel, TState, TView>, policy: AgentPolicy<TView>): Promise<AgentEpisodeResult<TLevel, TView>>;
 
@@ -2921,6 +3198,12 @@ export interface SquareLayoutOptions {
     // (undocumented)
     width: number;
 }
+
+// @public
+export function standardDie(sides: StandardDieSides): DieDefinition<number>;
+
+// @public (undocumented)
+export type StandardDieSides = 4 | 6 | 8 | 10 | 12 | 20;
 
 // @public (undocumented)
 export interface StarThresholds {
@@ -3197,6 +3480,9 @@ export interface TranscriptHeader<TLevel> {
     visibility?: TranscriptVisibility;
 }
 
+// @public
+export type TranscriptReplayAction = Omit<ReplayActionInput, 'levelIndex'>;
+
 // @public (undocumented)
 export interface TranscriptReplayOptions {
     // (undocumented)
@@ -3207,10 +3493,12 @@ export interface TranscriptReplayOptions {
     levelId: string;
     // (undocumented)
     levelVersion?: string | number;
+    seatKeys?: readonly SubmissionSeatKey[];
+    signaturePolicy?: SubmissionSignaturePolicy;
 }
 
 // @public
-export function transcriptToReplayArtifact<TLevel>(header: TranscriptHeader<TLevel>, actions: TranscriptAction[], options: TranscriptReplayOptions): ReplayArtifact<TLevel>;
+export function transcriptToReplayArtifact<TLevel>(header: TranscriptHeader<TLevel>, actions: TranscriptReplayAction[], options: TranscriptReplayOptions): ReplayArtifact<TLevel>;
 
 // @public (undocumented)
 export type TranscriptVisibility = 'full' | `seat:${string}`;

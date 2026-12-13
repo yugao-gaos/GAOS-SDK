@@ -1,5 +1,11 @@
 # GAOS deterministic game SDK for Python
 
+Portable replay v1.7 carries explicit `host-control-transition` records with
+non-player `actorId` and required result metrics. Python validates and round
+trips the same canonical fixture as TypeScript. Host controls remain
+unverifiable even when all gameplay submissions have valid signatures;
+verification does not authenticate the host's claimed principal identity.
+
 Product-neutral hosted sessions, provider-neutral evaluation helpers, and
 portable replay tools. The package has zero runtime dependencies.
 
@@ -9,6 +15,14 @@ agent CLI launchers. It is the research and hosted-integration surface for a
 game whose authoritative reducer runs in a compatible host.
 
 ## Portable replay
+
+Replay v1.8 adds final-level `completion: {kind: "prefix", tick, cursor}` with a
+`playing` result for recordings that stop during a live game. Python validates
+version gating, final-level placement, boundary shape and record upper bounds,
+and round trips the same canonical fixture as TypeScript. It does not execute
+the historical reducer or verify that the final simulated position matches;
+that semantic check uses the TypeScript engine. Older formats remain supported.
+
 
 The Python package reads and writes the same canonical `gaos.replay` v1 JSONL
 bytes as the TypeScript engine:
@@ -55,6 +69,13 @@ gaos-verify run.gaos-replay.jsonl --adapter ./historical_adapter.py
 
 The verdict is `trusted`, `unverifiable`, or `rejected`; an unsigned v1.0/v1.1
 artifact is `unverifiable`, not broken.
+
+Replay v1.6 preserves ordered `control-transition` records and their optional
+result metadata. Parsing and canonical JSONL validation share the TypeScript
+control golden fixture. Historical control execution remains the supplied
+replay adapter's responsibility. `verify_replay` keeps artifacts containing
+these unsigned controls `unverifiable` even when gameplay signatures verify;
+it does not infer host authentication from player signatures.
 
 For signed evidence, the adapter's replay check also reports
 `semantics.submissions` and `semantics.timeouts` as `verified`,

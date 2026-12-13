@@ -1,6 +1,7 @@
 import type { SubmittedAction, TickView } from './contracts.js';
 import type { AgentEnvironment } from './agent-environment.js';
 import { locationKey } from './locations.js';
+import { copyAgentPayload } from './agent-action.js';
 
 export type AgentToolName = 'observe' | 'act' | 'reset' | 'transcript';
 
@@ -31,6 +32,7 @@ export const AGENT_TOOL_DEFINITIONS: readonly AgentToolDefinition[] = [
           additionalProperties: false,
           properties: {
             id: { type: 'string', minLength: 1 },
+            payload: {},
             x: { type: 'integer' },
             y: { type: 'integer' },
             index: { type: 'integer' },
@@ -94,6 +96,7 @@ function parseAction(value: unknown): SubmittedAction {
     throw new TypeError('action.id must be a non-empty string');
   }
   const action: SubmittedAction = { id: input.id };
+  if (input.payload !== undefined) action.payload = copyAgentPayload(input.payload);
   for (const key of ['x', 'y', 'index'] as const) {
     if (input[key] !== undefined) {
       if (!Number.isInteger(input[key])) throw new TypeError(`action.${key} must be an integer`);

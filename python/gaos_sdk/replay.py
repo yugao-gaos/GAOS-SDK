@@ -20,7 +20,10 @@ from .signatures import (
 
 GAOS_REPLAY_FORMAT_ID = "gaos.replay"
 GAOS_REPLAY_INTERACTION_FORMAT_VERSION = "1.4"
-GAOS_REPLAY_FORMAT_VERSION = "1.5"
+GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION = "1.5"
+GAOS_REPLAY_CONTROL_FORMAT_VERSION = "1.6"
+GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION = "1.7"
+GAOS_REPLAY_FORMAT_VERSION = "1.8"
 GAOS_REPLAY_ENDED_FORMAT_VERSION = "1.3"
 GAOS_REPLAY_SIGNED_FORMAT_VERSION = "1.2"
 GAOS_REPLAY_UNSIGNED_FORMAT_VERSION = "1.1"
@@ -88,6 +91,9 @@ def _is_grouped_version(value: Any) -> bool:
         GAOS_REPLAY_SIGNED_FORMAT_VERSION,
         GAOS_REPLAY_ENDED_FORMAT_VERSION,
         GAOS_REPLAY_INTERACTION_FORMAT_VERSION,
+        GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION,
+        GAOS_REPLAY_CONTROL_FORMAT_VERSION,
+        GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION,
         GAOS_REPLAY_FORMAT_VERSION,
     )
 
@@ -97,6 +103,9 @@ def _has_v12_integrity_semantics(value: Any) -> bool:
         GAOS_REPLAY_SIGNED_FORMAT_VERSION,
         GAOS_REPLAY_ENDED_FORMAT_VERSION,
         GAOS_REPLAY_INTERACTION_FORMAT_VERSION,
+        GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION,
+        GAOS_REPLAY_CONTROL_FORMAT_VERSION,
+        GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION,
         GAOS_REPLAY_FORMAT_VERSION,
     )
 
@@ -104,6 +113,9 @@ def _has_v12_integrity_semantics(value: Any) -> bool:
 def _supports_interactions(value: Any) -> bool:
     return value in (
         GAOS_REPLAY_INTERACTION_FORMAT_VERSION,
+        GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION,
+        GAOS_REPLAY_CONTROL_FORMAT_VERSION,
+        GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION,
         GAOS_REPLAY_FORMAT_VERSION,
     )
 
@@ -112,6 +124,9 @@ def _supports_ended_result(value: Any) -> bool:
     return value in (
         GAOS_REPLAY_ENDED_FORMAT_VERSION,
         GAOS_REPLAY_INTERACTION_FORMAT_VERSION,
+        GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION,
+        GAOS_REPLAY_CONTROL_FORMAT_VERSION,
+        GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION,
         GAOS_REPLAY_FORMAT_VERSION,
     )
 
@@ -122,7 +137,7 @@ def _is_declared_host_control(
 ) -> bool:
     declared = header.get("systemActions")
     return (
-        header.get("formatVersion") == GAOS_REPLAY_FORMAT_VERSION
+        header.get("formatVersion") in (GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION, GAOS_REPLAY_CONTROL_FORMAT_VERSION, GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION, GAOS_REPLAY_FORMAT_VERSION)
         and isinstance(value, str)
         and isinstance(declared, list)
         and value in declared
@@ -552,10 +567,10 @@ def validate_replay_artifact(value: Any) -> list[str]:
             )
         elif any(_ACTION_ID.fullmatch(control) for control in declared_controls):
             problems.append("header.systemActions must not name alphabet actions")
-        if header.get("formatVersion") != GAOS_REPLAY_FORMAT_VERSION:
+        if header.get("formatVersion") not in (GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION, GAOS_REPLAY_CONTROL_FORMAT_VERSION, GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION, GAOS_REPLAY_FORMAT_VERSION):
             problems.append(
                 "header.systemActions requires formatVersion "
-                f"{GAOS_REPLAY_FORMAT_VERSION}"
+                f"{GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION} or later"
             )
     if header.get("kind") != "header":
         problems.append("header.kind must be header")
@@ -567,6 +582,9 @@ def validate_replay_artifact(value: Any) -> list[str]:
         GAOS_REPLAY_SIGNED_FORMAT_VERSION,
         GAOS_REPLAY_ENDED_FORMAT_VERSION,
         GAOS_REPLAY_INTERACTION_FORMAT_VERSION,
+        GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION,
+        GAOS_REPLAY_CONTROL_FORMAT_VERSION,
+        GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION,
         GAOS_REPLAY_FORMAT_VERSION,
     ):
         problems.append(
@@ -575,7 +593,9 @@ def validate_replay_artifact(value: Any) -> list[str]:
             f"{GAOS_REPLAY_UNSIGNED_FORMAT_VERSION}, "
             f"{GAOS_REPLAY_SIGNED_FORMAT_VERSION}, "
             f"{GAOS_REPLAY_ENDED_FORMAT_VERSION}, "
-            f"{GAOS_REPLAY_INTERACTION_FORMAT_VERSION}, or "
+            f"{GAOS_REPLAY_INTERACTION_FORMAT_VERSION}, "
+            f"{GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION}, "
+            f"{GAOS_REPLAY_CONTROL_FORMAT_VERSION}, or "
             f"{GAOS_REPLAY_FORMAT_VERSION}"
         )
     if (
@@ -705,6 +725,7 @@ def validate_replay_artifact(value: Any) -> list[str]:
                     "seed",
                     "level",
                     "result",
+                    "completion",
                     "extensions",
                 },
                 f"level {index}",
@@ -743,6 +764,20 @@ def validate_replay_artifact(value: Any) -> list[str]:
                 problems.append(f"level {index} must include level data")
             if "extensions" in level and not isinstance(level["extensions"], dict):
                 problems.append(f"level {index} extensions must be an object")
+            completion = level.get("completion")
+            if "completion" in level:
+                if header.get("formatVersion") != GAOS_REPLAY_FORMAT_VERSION:
+                    problems.append(f"level {index} prefix requires formatVersion {GAOS_REPLAY_FORMAT_VERSION}")
+                if index != len(levels) - 1:
+                    problems.append(f"level {index} prefix must be the final level")
+                if not isinstance(value.get("records"), list):
+                    problems.append(f"level {index} prefix requires records")
+                if not isinstance(completion, dict):
+                    problems.append(f"level {index} completion must be an object")
+                else:
+                    problems.extend(_reject_unknown(completion, {"kind", "tick", "cursor"}, f"level {index} completion"))
+                    if completion.get("kind") != "prefix" or not _valid_non_negative_integer(completion.get("tick")) or not _valid_non_negative_integer(completion.get("cursor")):
+                        problems.append(f"level {index} completion must be a prefix with non-negative safe tick and cursor")
             result = level.get("result")
             if not isinstance(result, dict):
                 problems.append(f"level {index} result must be an object")
@@ -757,6 +792,10 @@ def validate_replay_artifact(value: Any) -> list[str]:
                     if _supports_ended_result(header.get("formatVersion"))
                     else ("won", "failed")
                 )
+                if "completion" in level:
+                    if result.get("status") != "playing":
+                        problems.append(f"level {index} prefix result must be playing")
+                    allowed_statuses = (*allowed_statuses, "playing")
                 if result.get("status") not in allowed_statuses:
                     suffix = " or ended" if len(allowed_statuses) == 3 else ""
                     problems.append(
@@ -1007,6 +1046,7 @@ def validate_replay_artifact(value: Any) -> list[str]:
             previous_level_index = -1
             record_ticks: dict[int, int] = {}
             submission_identities: set[tuple[str, str, str]] = set()
+            host_control_identities: set[tuple[int, str, str]] = set()
             def register_submission_identity(
                 level_index: Any,
                 participant_id: Any,
@@ -1034,6 +1074,8 @@ def validate_replay_artifact(value: Any) -> list[str]:
                 "extension",
                 "interest",
                 "interaction",
+                "control-transition",
+                "host-control-transition",
                 "checkpoint",
                 "commit-mismatch",
                 "seat-signature",
@@ -1097,6 +1139,8 @@ def validate_replay_artifact(value: Any) -> list[str]:
                     "sig",
                 },
                 "checkpoint": common | {"tick", "digest"},
+                "control-transition": common | {"tick", "cursor", "participantId", "controlId", "control", "canonicalControl", "result"},
+                "host-control-transition": common | {"tick", "cursor", "actorId", "controlId", "control", "canonicalControl", "result"},
                 "commit-mismatch": common | {
                     "tick",
                     "participantId",
@@ -1122,6 +1166,13 @@ def validate_replay_artifact(value: Any) -> list[str]:
                 if not isinstance(record, dict):
                     problems.append(f"record at index {index} must be an object")
                     continue
+                level_index = record.get("levelIndex")
+                record_level = levels[int(level_index)] if isinstance(levels, list) and _valid_non_negative_integer(level_index) and level_index < len(levels) else None
+                completion = record_level.get("completion") if isinstance(record_level, dict) else None
+                if isinstance(completion, dict):
+                    for field in ("tick", "cursor"):
+                        if _valid_non_negative_integer(record.get(field)) and _valid_non_negative_integer(completion.get(field)) and record[field] > completion[field]:
+                            problems.append(f"record {index} {field} exceeds prefix completion")
                 if not _is_int(record.get("n")) or record.get("n") != index:
                     problems.append(
                         f"record at index {index} must declare sequence number {index}"
@@ -1337,6 +1388,40 @@ def validate_replay_artifact(value: Any) -> list[str]:
                         )
                     if not isinstance(record.get("record"), dict):
                         problems.append(f"extension {index} record must be an object")
+                elif kind in ("control-transition", "host-control-transition"):
+                    host = kind == "host-control-transition"
+                    identity_field = "actorId" if host else "participantId"
+                    if host:
+                        identity = (record.get("levelIndex"), record.get("actorId"), record.get("controlId"))
+                        if _valid_non_negative_integer(identity[0]) and all(isinstance(value, str) for value in identity[1:]):
+                            if identity in host_control_identities:
+                                problems.append(f"host-control-transition {index} reuses a control identity")
+                            host_control_identities.add(identity)
+                    else:
+                        register_submission_identity(record.get("levelIndex"), record.get("participantId"), record.get("controlId"), f"control-transition {index}")
+                    if header.get("formatVersion") not in (GAOS_REPLAY_FORMAT_VERSION, GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION) and (host or header.get("formatVersion") != GAOS_REPLAY_CONTROL_FORMAT_VERSION):
+                        problems.append(f"{kind} {index} requires formatVersion {GAOS_REPLAY_HOST_CONTROL_FORMAT_VERSION if host else GAOS_REPLAY_CONTROL_FORMAT_VERSION}")
+                    for field in ("tick", "cursor"):
+                        if not _valid_non_negative_integer(record.get(field)):
+                            problems.append(f"control-transition {index} {field} must be a non-negative safe integer")
+                    for field in (identity_field, "controlId"):
+                        if not isinstance(record.get(field), str) or not record[field].strip():
+                            problems.append(f"control-transition {index} {field} must be a non-empty string")
+                    try:
+                        if "control" not in record or canonical_json(record["control"]) != record.get("canonicalControl"):
+                            problems.append(f"control-transition {index} canonicalControl does not match control")
+                    except (TypeError, ValueError):
+                        problems.append(f"control-transition {index} control must contain plain JSON")
+                    if host or "result" in record:
+                        result = record.get("result")
+                        if (not isinstance(result, dict)
+                            or result.get("status") not in ("playing", "won", "failed", "ended")
+                            or "stars" not in result
+                            or not (result["stars"] is None or _valid_non_negative_integer(result["stars"]))
+                            or not _valid_non_negative_integer(result.get("actionsUsed"))):
+                            problems.append(f"control-transition {index} result is invalid")
+                        else:
+                            problems.extend(_reject_unknown(result, {"status", "stars", "actionsUsed"}, f"control-transition {index} result"))
                 elif kind == "interaction":
                     register_submission_identity(
                         record.get("levelIndex"),
@@ -1647,9 +1732,18 @@ def parse_replay_jsonl(jsonl: str) -> dict[str, Any]:
     has_grouped_records = (
         isinstance(header, dict)
         and _is_grouped_version(header.get("formatVersion"))
-        and any(
-            isinstance(record, dict) and record.get("kind") != "action"
-            for record in stream
+        and (
+            any(isinstance(record, dict) and record.get("kind") != "action" for record in stream)
+            # A prefix declares a grouped stream even before its first record.
+            or (
+                isinstance(header.get("levels"), list)
+                and any(
+                    isinstance(level, dict)
+                    and isinstance(level.get("completion"), dict)
+                    and level["completion"].get("kind") == "prefix"
+                    for level in header["levels"]
+                )
+            )
         )
     )
     actions = _project_record_actions(stream) if has_grouped_records else stream

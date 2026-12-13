@@ -3,6 +3,7 @@ export default {
   mutate: [
     'src/engine/commitment.ts',
     'src/engine/random.ts',
+    'src/engine/dice.ts',
     'src/engine/settlement.ts',
     'src/engine/submission-signatures.ts',
   ],

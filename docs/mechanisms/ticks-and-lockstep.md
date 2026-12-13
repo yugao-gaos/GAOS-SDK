@@ -45,3 +45,85 @@ reducer state unless converted to an explicit tick action or deterministic
 state value. Mint ids from deterministic counters or seeded streams, not
 process randomness. Avoid engine-dependent transcendental floating-point math
 in cross-runtime lockstep, or quantize its result before it reaches state.
+
+## Bounded rollback history
+
+`RollbackTimeline` owns retained input identities, snapshots, tick advancement,
+and correction for late network input. It uses `canonicalizeLockstepInputs`
+and `resimulate`, so replay and live correction share the same reducer fold.
+Products supply complete state capture/restore (including queues, rule state,
+allocation and RNG), and may use persistent COW snapshot handles.
+
+```ts
+const timeline = new RollbackTimeline({
+  state,
+  reducer,
+  initialTick: state.tick,
+  maxRollbackTicks: 60,
+  capture: (state) => captureState(state),
+  restore: (state, snapshot) => restoreState(state, snapshot),
+});
+const result = timeline.submit({
+  id: submissionId, sequence: authoredSequence, tick, seat, actions,
+});
+if (result.status === 'resync_required') requestFullSnapshot();
+timeline.advanceThrough(tick); // inclusive; the timeline owns every live tick
+```
+
+`restore` returns the restored reducer state. It may mutate and return the same
+object or return a new immutable state. Captured snapshots remain valid until
+`release`; snapshot cleanup must not throw. Reducer exceptions restore both
+runtime and timeline state, including mutations before tick advancement.
+
+Envelope `id` is stable within a seat; retries must be identical after canonical
+JSON encoding. `sequence` records authored order within one seat and tick,
+independent of delivery order. The timeline orders groups by tick, seat,
+sequence, then id before calling the existing canonicalizer, which preserves
+that order within a seat. Actions inside one envelope retain their authored
+order. This does not change legacy `LockstepInput` or replay ordering: adapters
+must preserve their recorded sequence when migrating old input logs.
+
+Late input within the retention window triggers correction immediately. Older
+input returns `resync_required`; input beyond `maxFutureTicks` (default 60)
+throws. The retention floor advances automatically to keep at most
+`maxRollbackTicks` previous ticks (default 60), plus the current restore point.
+Call `reset(nextTick, restoredState)` after a full authoritative snapshot, and
+`dispose()` when the timeline is no longer needed. Do not advance or mutate the
+live reducer state outside the timeline between its ticks; submit scheduled
+work as reducer input instead.
+
+## Controls within the rollback timeline
+
+Supply `sessionId` and the same `applyHostControlTransition` reducer used by
+session/replay adapters to enable controls. `submitControl({ actorId, controlId,
+control, tick, sequence })` records a stable actor/id identity. An identical retry
+is a duplicate; changed content is rejected. At the current open tick, controls
+apply immediately without advancing gameplay. Future controls wait for their
+tick. Late controls or inputs restore the pre-control snapshot and refold every
+following closed tick and the current open controls as one transaction.
+
+Controls run before gameplay inputs, ordered by tick, actor id, authored sequence,
+then control id. Their callback receives the pinned session id, actor/id, tick and
+gameplay cursor. `initialCursor` defaults to zero independently of `initialTick`;
+`cursor` counts resolved gameplay ticks. Control-enabled timelines require replay
+metrics and reject folds after a terminal state. Input-only timelines retain their
+existing reducer requirements.
+
+`records()` returns detached derived resolution/control results in fold order,
+including open-tick controls. Results come from the reducer after each step;
+late correction replaces the retained tail. `controls()`, `inputs()`, snapshots,
+and derived records share the bounded retention horizon. Archive records before
+they are pruned if a complete recording is required. An archive stores this SDK
+output; it must not independently reorder or simulate it.
+
+For snapshot transfer, `checkpoint(serialize)` temporarily reads the snapshot
+**before** current-open controls and returns detached structured-cloneable
+`{ state, nextTick, cursor, sessionId, inputs, controls }`. The pending histories
+contain only current/future entries. Restore the serialized state, construct a
+new timeline with `initialTick: checkpoint.nextTick`,
+`initialCursor: checkpoint.cursor` and the matching session id, then submit the
+pending controls and inputs. This applies current-open controls exactly once.
+Do not pair the already-controlled live state with pending controls. The serializer
+must not advance the timeline; its returned value must support structured cloning.
+`reset(nextTick, state, cursor)` clears all history and establishes a new restore
+point, while `dispose()` releases retained snapshots and history.
