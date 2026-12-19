@@ -22,6 +22,13 @@ AI choices for seats no player controls until a player must decide. It also adds
 acts and choose between a plan that relies on it and one that does not. See
 [teammate support](/decision#teammate-support).
 
+### Scenario scoring in decisions
+
+`/decision` adds `scoreAcrossScenarios` and `scenarioCandidates`: score
+shortlisted plans in several weighted futures with a product scorer and pick
+the best weighted total, with each future's score exposed as a
+`scenario:<id>` estimate. See [scenario scoring](/decision#scenario-scoring).
+
 ## v1.0.7
 
 Additive release. No migration is needed.
