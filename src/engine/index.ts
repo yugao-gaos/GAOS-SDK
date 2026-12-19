@@ -94,6 +94,13 @@ export {
   seededPermutation,
 } from './random.js';
 export {
+  ContributionLedger,
+  SHAPLEY_MAX_PLAYERS,
+  shapleyValues,
+  type ContributionOrigin,
+  type ContributionRecord,
+} from './contributions.js';
+export {
   defineDie,
   rollDie,
   standardDie,
