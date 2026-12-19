@@ -3,6 +3,18 @@
 For the public chronological changelog, see the
 [complete version history](/version-history).
 
+## v1.0.8 (unreleased)
+
+Additive release. No migration is needed.
+
+### Turn rooms
+
+`/room-host` adds `openTurnRoom`, which hosts a turn-based match on the session
+kernel: one transition at a time, store before send, the room's own moves, and
+AI choices for seats no player controls until a player must decide. It also adds
+`SeatTickets` for single-use seat tickets and `assertSeatOwners`. See
+[turn rooms](/room-host).
+
 ## v1.0.7
 
 Additive release. No migration is needed.
@@ -28,14 +40,6 @@ The engine adds `ContributionLedger` for crediting effects from a provider to a
 beneficiary by stage and metric, and `shapleyValues` for exact per-player
 shares of a cooperative result (up to `SHAPLEY_MAX_PLAYERS`, 16). See
 [contributions and Shapley values](/mechanisms/contributions).
-
-### Turn rooms
-
-`/room-host` adds `openTurnRoom`, which hosts a turn-based match on the session
-kernel: one transition at a time, store before send, the room's own moves, and
-AI choices for seats no player controls until a player must decide. It also adds
-`SeatTickets` for single-use seat tickets and `assertSeatOwners`. See
-[turn rooms](/room-host).
 
 ## v1.0.6
 
