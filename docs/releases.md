@@ -3,6 +3,45 @@
 For the public chronological changelog, see the
 [complete version history](/version-history).
 
+## v1.0.9 (prerelease)
+
+Additive release. No migration is needed.
+
+### Match results
+
+`/match-results` decides when a hosted match counts: bind a room to its locked
+match and opening, replay the finished recording with the product's rules
+(`verifyMatch`), gate settlement on a verified result (`requireVerifiedMatch`,
+`MatchResults`), and hand results over with retries (`ResultSubmitter`).
+Spectator captures can be read at any step. See [match results](/match-results).
+
+### Speech providers and narration
+
+`/speech-providers` adds an HTTP speech synthesis provider and a browser speech
+provider. `/narration` finalizes narration text, synthesizes it through a chain
+of providers with fallback, and caches the audio (`runNarrationPipeline`). See
+[narration](/narration).
+
+### Ambient lines
+
+`/ambient-lines` draws topics, generates, batches and stores short lines for a
+speaker, and serves lines a listener has not heard yet
+(`pickUnseenAmbientLine`). See [ambient lines](/ambient-lines).
+
+### Teammate chat in decisions
+
+`/decision` adds teammate chat: format a table transcript, ask a model for
+short replies from AI teammates (`askChatReplies`), avoid repeated lines, and
+re-plan after a teammate speaks (`teammateChatSelector`). See
+[candidate decisions](/decision).
+
+### Decision timing, replay steps and idle hints
+
+The engine adds `DecisionStopwatch` and `summarizeDecisionTimes` for how long
+seats take to decide, and `groupReplaySteps` / `replayStepAtFrame` to group
+replay frames into readable steps. `/room-host` adds `createIdleHints` to nudge
+a seat that has been idle. See [decision timing](/mechanisms/decision-timing).
+
 ## v1.0.8
 
 Additive release. No migration is needed.

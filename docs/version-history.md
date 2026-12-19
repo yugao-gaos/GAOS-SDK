@@ -3,9 +3,20 @@
 GAOS used the v0.x line to refine its contracts before v1.0. Products should
 review the migration notes before adopting the stable surface.
 
+::: tip Latest prerelease: v1.0.9
+Match results, speech providers and narration, ambient lines, teammate chat, decision timing.
+:::
+
 ::: tip Latest release: v1.0.8
 Turn rooms, teammate support and scenario scoring for decisions, and statuses.
 :::
+
+## v1.0.9 (prerelease): match results, narration, ambient lines
+
+Hosted matches can be verified by replay before results count. Speech
+providers and a narration pipeline with fallback and caching, ambient speaker
+lines, teammate chat for AI seats, decision timing, replay step grouping and
+idle hints. All additive. See the [release notes](/releases#v1-0-9-prerelease).
 
 ## v1.0.8: turn rooms, teammate support, scenarios, statuses
 
