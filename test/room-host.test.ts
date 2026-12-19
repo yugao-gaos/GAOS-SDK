@@ -212,9 +212,9 @@ describe('seat tickets', () => {
 
   it('stores only the SHA-256 digest and refuses malformed tickets', async () => {
     const store = new InMemorySeatTicketStore();
-    const tickets = new SeatTickets(store, { random: (bytes) => bytes.fill(1) });
+    const tickets = new SeatTickets(store, { random: (bytes) => bytes.fill(0xab) });
     const { ticket } = await tickets.issue('north', 'ada');
-    expect(ticket).toBe('01'.repeat(32));
+    expect(ticket).toBe('ab'.repeat(32));
     expect(seatTicketDigest(ticket)).toBe(sha(ticket));
     expect(seatTicketDigest(ticket, 'ada')).toBe(sha(`${ticket}:ada`));
     expect(await tickets.redeem('not-a-ticket')).toBeUndefined();
