@@ -75,3 +75,5 @@ selection does not weaken that network boundary.
 speech-synthesis contracts for common HTTP services and the browser.
 [Speech and narration](/narration) describes the speech adapters and a
 finalize-then-synthesize-then-cache pipeline built on them.
+[Ambient lines](/ambient-lines) generates, stores, and serves short
+remarks for non-player speakers with the same reasoning contract.
