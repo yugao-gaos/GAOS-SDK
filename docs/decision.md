@@ -22,10 +22,10 @@ import {
 } from '@yugao-gaos/gaos-sdk/decision';
 import { createOpenAICompatibleReasoningProvider } from '@yugao-gaos/gaos-sdk/reasoning-providers';
 
-const balanced = weightedEstimates({ id: 'balanced', weights: { stagger: 1, shield: 0.5 } });
+const balanced = weightedEstimates({ id: 'balanced', weights: { damage: 1, shield: 0.5 } });
 const selector = selectInOrder([
   modelSelector({
-    id: 'table-talk',
+    id: 'chat-pick',
     providers: [createOpenAICompatibleReasoningProvider({
       id: 'openrouter',
       endpoint: 'https://openrouter.ai/api/v1/chat/completions',
