@@ -565,6 +565,37 @@ export interface ConeFieldOptions {
 }
 
 // @public
+export class ContributionLedger<TSeat extends string = string, TBeneficiary extends string = string, TStage extends string = string> {
+    clear(key: string): void;
+    credit(origin: ContributionOrigin<TSeat>, beneficiary: TBeneficiary, stage: TStage, metric: string, amount?: number): void;
+    effect(key: string, beneficiary: TBeneficiary, stage: TStage, metric: string, amount?: number): void;
+    // (undocumented)
+    readonly records: ContributionRecord<TSeat, TBeneficiary, TStage>[];
+    track(key: string, origin: ContributionOrigin<TSeat>): void;
+    tracked(key: string): ContributionOrigin<TSeat> | undefined;
+}
+
+// @public
+export interface ContributionOrigin<TSeat extends string = string> {
+    // (undocumented)
+    effect: string;
+    // (undocumented)
+    provider: TSeat;
+}
+
+// @public
+export interface ContributionRecord<TSeat extends string = string, TBeneficiary extends string = string, TStage extends string = string> extends ContributionOrigin<TSeat> {
+    // (undocumented)
+    amount: number;
+    // (undocumented)
+    beneficiary: TBeneficiary;
+    // (undocumented)
+    metric: string;
+    // (undocumented)
+    stage: TStage;
+}
+
+// @public
 export function createAgentToolAdapter<TLevel, TState, TView extends TickView<unknown, unknown>>(environment: AgentEnvironment<TLevel, TState, TView>): AgentToolAdapter;
 
 // @public
@@ -3093,6 +3124,12 @@ export interface SettlementTraceEntry<TJob extends SettlementJob> {
 
 // @public
 export function sha256(bytes: Uint8Array): Uint8Array;
+
+// @public
+export const SHAPLEY_MAX_PLAYERS = 16;
+
+// @public
+export function shapleyValues<TPlayer>(players: readonly TPlayer[], value: (coalition: readonly TPlayer[]) => number): Map<TPlayer, number>;
 
 // @public
 export function shortestGridPath(options: ShortestGridPathOptions): Cell[];
