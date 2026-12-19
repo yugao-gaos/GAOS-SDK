@@ -46,6 +46,10 @@
       "types": "./dist/session-host.d.ts",
       "import": "./dist/session-host.js"
     },
+    "./room-host": {
+      "types": "./dist/room-host.d.ts",
+      "import": "./dist/room-host.js"
+    },
     "./ecosystem": {
       "types": "./dist/ecosystem.d.ts",
       "import": "./dist/ecosystem.js"
