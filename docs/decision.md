@@ -152,6 +152,86 @@ so `highestScore`, `weightedEstimates`, guards, and the model selector work
 unchanged. Combine it with [teammate support](#teammate-support) when a
 teammate's promise should settle which scenario counts.
 
+## Teammate chat
+
+AI teammates can talk plans over before they act. Each one picks one of its
+own rule-generated candidates and says a short line; when someone speaks after
+it, it may choose again and answer. Teammates whose plans are already locked
+in can still reply in words. The SDK keeps the transcript, the repeat rule, and
+the parsing; the product keeps the voices, the prompt wording, the model, and
+when anyone is asked.
+
+Context goes on `request.talk` (`DecisionTalk`):
+
+| Field | Meaning |
+|---|---|
+| `speaker`, `persona` | who is talking; `persona` is the product's per-player voice or style text |
+| `table` | plain text of what everyone can see |
+| `transcript` | `ChatLine[]` (`{ speaker, line, round? }`) in the order said |
+| `lockedIn` | teammates whose plans are already locked in, as plain text; `[]` means nobody yet |
+| `spoke` | what this speaker already said in the current exchange |
+
+`defaultModelPrompt` shows `lockedIn` and the latest transcript lines (grouped
+by round) only when they are given, so existing prompts are unchanged.
+
+```ts
+const selector = selectInOrder([
+  teammateChatSelector({
+    id: 'teammate-chat',
+    providers,
+    direction: productVoicePrompt, // rules of the table, tone, language
+    timeoutMs: 5_000,
+    maxLineLength: 160,
+  }),
+  firstCandidate(),
+]);
+
+const result = await decide(planGenerator, selector, {
+  subject: { kind: 'seat', seat: 'east' },
+  kind: 'plan',
+  observation: seatView,
+  tick,
+  talk: {
+    speaker: 'Cal',
+    persona: personaFor('Cal'),
+    transcript,
+    lockedIn: ['Bea'],
+    spoke: lastLineBy(transcript, 'Cal', round), // undefined the first time Cal speaks this round
+  },
+});
+// result.selection.line is what Cal says; undefined means Cal stays silent.
+```
+
+`teammateChatSelector` wraps `modelSelector` and accepts the same options
+except `line`:
+
+- The first time the speaker talks in an exchange (no `talk.spoke`), a line is
+  required (`firstLine: 'optional'` relaxes this).
+- When it chooses again (`talk.spoke` set), the line is optional,
+  `DEFAULT_REPLAN_RULE` is appended to the direction (`replanRule` replaces it;
+  `''` appends nothing), and a line that `repeatsLine` the earlier one is
+  dropped while the pick is kept.
+- Any failure (timeout, provider error, unparsable JSON, an out-of-range pick,
+  an over-long line) returns null, so `decide` plays the rule pick with no line.
+
+`repeatsLine(line, earlier, threshold = 0.6)` counts a line as a repeat when at
+least that share of its words already appear in the earlier line.
+`formatTranscript(lines, { limit, heading })` and `lastLineBy(lines, speaker,
+round?)` are the plain helpers behind the prompt.
+
+### Replies from teammates who are locked in
+
+`askChatReplies(options, { table, transcript, said, responders })` asks a model
+which `ChatResponder`s (`{ id, name, about?, spoke? }`) answer a line, and what
+they say. Without `said`, one responder may make one remark. The model answers
+`{"replies": [{"who": "<id>", "line": "..."}]}`; `parseChatReplies` keeps at
+most `maxReplies` (default 2), drops unknown or repeated responders and empty
+or over-long lines (`maxLineLength`, default 200), and `askChatReplies` also
+drops a reply that repeats its responder's `spoke`. It never throws for a
+model failure: it returns no replies with `fallback` set to `'error'`,
+`'invalid'`, or `'null'`. Replies are words only; nothing they say changes a
+locked-in plan.
+
 ## Records, replay, and control
 
 `decide` returns a `record` with the candidate ids, the rules' first choice,
