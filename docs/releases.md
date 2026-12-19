@@ -3,7 +3,7 @@
 For the public chronological changelog, see the
 [complete version history](/version-history).
 
-## v1.0.8 (unreleased)
+## v1.0.8
 
 Additive release. No migration is needed.
 
@@ -28,6 +28,15 @@ acts and choose between a plan that relies on it and one that does not. See
 shortlisted plans in several weighted futures with a product scorer and pick
 the best weighted total, with each future's score exposed as a
 `scenario:<id>` estimate. See [scenario scoring](/decision#scenario-scoring).
+
+### Statuses and conditions
+
+`/statuses` adds `StatusCatalog` for timed effects, stacking keywords and
+persistent badges (who granted what, how strong, how long, how grants stack and
+expire), trigger queries over held statuses, `evaluateCondition` and
+`validateCondition` for data-driven conditions, `pickVariant` for choosing
+content by condition, and `resolveStatusAwards`. Every operation is a pure
+function over JSON grants. See [statuses and conditions](/mechanisms/statuses).
 
 ## v1.0.7
 
