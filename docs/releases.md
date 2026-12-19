@@ -3,6 +3,32 @@
 For the public chronological changelog, see the
 [complete version history](/version-history).
 
+## v1.0.8 (unreleased)
+
+Additive release. No migration is needed.
+
+### Turn rooms
+
+`/room-host` adds `openTurnRoom`, which hosts a turn-based match on the session
+kernel: one transition at a time, store before send, the room's own moves, and
+AI choices for seats no player controls until a player must decide. It also adds
+`SeatTickets` for single-use seat tickets and `assertSeatOwners`. See
+[turn rooms](/room-host).
+
+### Teammate support in decisions
+
+`/decision` adds `answerSupportRequest`, `collectSupport`, `supportSelector` and
+`describeSupport`, so a seat can ask teammates to provide a condition before it
+acts and choose between a plan that relies on it and one that does not. See
+[teammate support](/decision#teammate-support).
+
+### Scenario scoring in decisions
+
+`/decision` adds `scoreAcrossScenarios` and `scenarioCandidates`: score
+shortlisted plans in several weighted futures with a product scorer and pick
+the best weighted total, with each future's score exposed as a
+`scenario:<id>` estimate. See [scenario scoring](/decision#scenario-scoring).
+
 ## v1.0.7
 
 Additive release. No migration is needed.

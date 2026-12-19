@@ -1,10 +1,11 @@
 import { agentActionKey } from './engine/agent-action.js';
 import type { SubmittedAction } from './engine/contracts.js';
 import { mulberry32, fnv1a } from './engine/random.js';
-import type {
-  ControlContext,
-  ControlSource,
-  ControlSubject,
+import {
+  controlSubjectKey,
+  type ControlContext,
+  type ControlSource,
+  type ControlSubject,
 } from './control.js';
 import type {
   ExperienceReasoningMessage,
@@ -781,4 +782,344 @@ export function modelSelector<TObservation = unknown, TAction = SubmittedAction>
       }
     },
   };
+}
+
+/*
+ * Teammate support.
+ *
+ * Some plans only work if a teammate makes something true first: a slow
+ * actor that acts after a target moves can either ask teammates to hold the
+ * target in place, or plan for where the target will be. The asking seat tags
+ * its candidates with the support they assume; teammates answer from their own
+ * candidates; a support selector then picks among the asker's candidates by
+ * what was promised. The product decides when to ask and how the question is
+ * shown at the table.
+ */
+
+/** A seat asks its teammates to make something true before it acts. */
+export interface SupportRequest {
+  /** Unique within the match, for example `<seat>:<round>:<need>`. */
+  id: string;
+  from: ControlSubject;
+  /** Product-defined condition, for example 'hold-target'. */
+  need: string;
+  /** What the support is about, for example a target id. */
+  target?: string;
+  /** The question in plain words, for chat and model prompts. */
+  ask?: string;
+}
+
+export type SupportAnswer = 'promised' | 'refused';
+
+/** One teammate's answer. */
+export interface SupportReply {
+  requestId: string;
+  by: ControlSubject;
+  answer: SupportAnswer;
+  /** The teammate candidate that provides the support, when promised by rule code. */
+  candidateId?: string;
+  /** An optional line to say at the table. */
+  line?: string;
+}
+
+export type SupportStatus = 'promised' | 'refused' | 'unknown';
+
+/** What the asking seat knows when it decides. */
+export interface SupportOutcome {
+  requestId: string;
+  need: string;
+  status: SupportStatus;
+  /** Teammates that promised, in reply order. */
+  promisedBy: readonly ControlSubject[];
+  /** Teammates that have not answered. */
+  waitingFor: readonly ControlSubject[];
+  replies: readonly SupportReply[];
+}
+
+/** Tag on a candidate that only works if `need` is provided by a teammate. */
+export const assumesSupportTag = (need: string): string => `assumes:${need}`;
+/** Tag on a teammate candidate that provides `need`. */
+export const providesSupportTag = (need: string): string => `provides:${need}`;
+
+export interface AnswerSupportOptions<TAction = SubmittedAction> {
+  /** Candidate the teammate would play anyway. Defaults to its first candidate. */
+  preferredId?: string;
+  /**
+   * How much generator score the teammate gives up to help. 0 (the default)
+   * promises only when its preferred candidate already provides the need.
+   */
+  maxScoreLoss?: number;
+  /** Product check that a candidate provides the need. Defaults to the `provides:<need>` tag. */
+  provides?: (candidate: DecisionCandidate<TAction>, request: SupportRequest) => boolean;
+  line?: (answer: SupportAnswer, candidate?: DecisionCandidate<TAction>) => string | undefined;
+}
+
+/**
+ * Rule answer for an AI teammate, computed from its own candidates. When it
+ * promises with a candidate other than its preferred one, it should play that
+ * candidate: `candidateId` names it.
+ */
+export function answerSupportRequest<TAction = SubmittedAction>(
+  request: SupportRequest,
+  teammate: ControlSubject,
+  candidates: readonly DecisionCandidate<TAction>[],
+  options: AnswerSupportOptions<TAction> = {},
+): SupportReply {
+  assertId(request.id, 'support request id');
+  assertId(request.need, 'support need');
+  const maxLoss = options.maxScoreLoss ?? 0;
+  if (!Number.isFinite(maxLoss) || maxLoss < 0) {
+    throw new RangeError('maxScoreLoss must be a non-negative finite number');
+  }
+  const provides = options.provides
+    ?? ((candidate: DecisionCandidate<TAction>) => candidate.tags?.includes(providesSupportTag(request.need)) ?? false);
+  const preferred = (options.preferredId === undefined
+    ? candidates[0]
+    : candidates.find((candidate) => candidate.id === options.preferredId)) ?? candidates[0];
+  let chosen: DecisionCandidate<TAction> | undefined;
+  if (preferred !== undefined && provides(preferred, request)) {
+    chosen = preferred;
+  } else if (preferred !== undefined && maxLoss > 0) {
+    const floor = finiteOr(preferred.score, 0) - maxLoss;
+    chosen = candidates
+      .filter((candidate) => provides(candidate, request) && finiteOr(candidate.score, Number.NEGATIVE_INFINITY) >= floor)
+      .sort((left, right) => finiteOr(right.score, 0) - finiteOr(left.score, 0))[0];
+  }
+  const answer: SupportAnswer = chosen === undefined ? 'refused' : 'promised';
+  const line = options.line?.(answer, chosen);
+  return {
+    requestId: request.id,
+    by: teammate,
+    answer,
+    ...(chosen === undefined ? {} : { candidateId: chosen.id }),
+    ...(line === undefined ? {} : { line }),
+  };
+}
+
+/**
+ * Combine teammates' replies. Promised as soon as one teammate promises;
+ * refused once every asked teammate refused; otherwise unknown. Replies from
+ * seats that were not asked, or for another request, are ignored, and a
+ * teammate's latest reply replaces its earlier one.
+ */
+export function collectSupport(
+  request: SupportRequest,
+  teammates: readonly ControlSubject[],
+  replies: readonly SupportReply[],
+): SupportOutcome {
+  const asked = new Map(teammates.map((teammate) => [controlSubjectKey(teammate), teammate]));
+  const latest = new Map<string, SupportReply>();
+  for (const reply of replies) {
+    if (reply.requestId !== request.id) continue;
+    const key = controlSubjectKey(reply.by);
+    if (!asked.has(key)) continue;
+    latest.delete(key);
+    latest.set(key, reply);
+  }
+  const answered = [...latest.values()];
+  const promisedBy = answered.filter((reply) => reply.answer === 'promised').map((reply) => reply.by);
+  const waitingFor = [...asked.entries()].filter(([key]) => !latest.has(key)).map(([, subject]) => subject);
+  const status: SupportStatus = promisedBy.length > 0
+    ? 'promised'
+    : asked.size > 0 && waitingFor.length === 0 ? 'refused' : 'unknown';
+  return { requestId: request.id, need: request.need, status, promisedBy, waitingFor, replies: answered };
+}
+
+export interface SupportSelectorOptions<TObservation = unknown, TAction = SubmittedAction> {
+  id?: string;
+  need: string;
+  /** The support outcome for this decision, for example read from the observation. */
+  support: (request: DecisionRequest<TObservation, TAction>) => SupportOutcome | SupportStatus | undefined;
+  /** Orders candidates inside the allowed set. Defaults to `highestScore()`. */
+  ranker?: RankingSelector<TObservation, TAction>;
+  /** Candidate assumes the need. Defaults to the `assumes:<need>` tag. */
+  assumes?: (candidate: DecisionCandidate<TAction>) => boolean;
+}
+
+/**
+ * Pick by promised support. When support is promised, the best candidate that
+ * assumes it wins (or the best overall if none assumes it). When it is refused
+ * or unknown, candidates that assume it are set aside, so an unanswered
+ * question is treated as no support. If every candidate assumes it, the best
+ * of them is still returned so the seat always acts.
+ */
+export function supportSelector<TObservation = unknown, TAction = SubmittedAction>(
+  options: SupportSelectorOptions<TObservation, TAction>,
+): RankingSelector<TObservation, TAction> {
+  assertId(options.need, 'support need');
+  const id = options.id ?? `support:${options.need}`;
+  const ranker = options.ranker ?? highestScore<TObservation, TAction>();
+  const tag = assumesSupportTag(options.need);
+  const assumes = options.assumes ?? ((candidate: DecisionCandidate<TAction>) => candidate.tags?.includes(tag) ?? false);
+  const statusOf = (request: DecisionRequest<TObservation, TAction>): SupportStatus => {
+    const outcome = options.support(request);
+    if (outcome === undefined) return 'unknown';
+    return typeof outcome === 'string' ? outcome : outcome.status;
+  };
+  return ranking(id, (request, candidates) => {
+    const promised = statusOf(request) === 'promised';
+    const [inside, outside] = [
+      candidates.filter((candidate) => assumes(candidate) === promised),
+      candidates.filter((candidate) => assumes(candidate) !== promised),
+    ];
+    const first = inside.length > 0 ? inside : outside;
+    const rest = inside.length > 0 ? outside : [];
+    // Allowed candidates come first in the ranker's order; the rest follow, also ranked.
+    return [...ranker.rank(request, first), ...ranker.rank(request, rest)];
+  }, ranker.weights);
+}
+
+/** One plain sentence about the support outcome, for chat or a model prompt. */
+export function describeSupport(
+  outcome: SupportOutcome,
+  name: (subject: ControlSubject) => string = (subject) => (subject.kind === 'seat' ? subject.seat : subject.actorId),
+): string {
+  const names = (subjects: readonly ControlSubject[]) => subjects.map(name).join(', ');
+  if (outcome.status === 'promised') return `${names(outcome.promisedBy)} promised: ${outcome.need}.`;
+  if (outcome.status === 'refused') return `No teammate can provide ${outcome.need}.`;
+  return outcome.waitingFor.length > 0
+    ? `No promise of ${outcome.need} yet; waiting for ${names(outcome.waitingFor)}.`
+    : `No promise of ${outcome.need}.`;
+}
+
+/*
+ * Scenario scoring.
+ *
+ * When the subject cannot know which of a few futures will happen (a target
+ * stays or moves, a teammate helps or not), it can score each plan in every
+ * scenario and play the plan with the best weighted total. The product supplies
+ * the scenarios, the plans worth comparing, and the scorer; the SDK does the
+ * bookkeeping so the result can feed the same selectors as any other candidate.
+ */
+
+/** One possible future, weighted by how much it should count. */
+export interface DecisionScenario<TContext = unknown> {
+  id: string;
+  /** Non-negative. Weights are normalized by their sum. */
+  weight: number;
+  /** Product data the scorer needs, for example the board in that future. */
+  context: TContext;
+}
+
+/** A plan's result in one scenario. `complete: false` means only part of it could be played there. */
+export interface ScenarioScore {
+  score: number;
+  complete?: boolean;
+}
+
+export interface ScenarioPlanScore<TPlan> {
+  key: string;
+  plan: TPlan;
+  /** Weighted mean of the scenario scores. */
+  total: number;
+  byScenario: Readonly<Record<string, ScenarioScore>>;
+  /** Scenarios whose own shortlist proposed this plan. */
+  proposedBy: readonly string[];
+}
+
+export interface ScoreAcrossScenariosOptions<TPlan, TContext = unknown> {
+  scenarios: readonly DecisionScenario<TContext>[];
+  /** Plans worth comparing in one scenario, best first. Their union is scored everywhere. */
+  shortlist(scenario: DecisionScenario<TContext>): readonly TPlan[];
+  /** Most plans taken from each scenario's shortlist. Defaults to all. */
+  shortlistSize?: number;
+  /** Identifies the same plan across scenarios. */
+  key(plan: TPlan): string;
+  /** The plan's result in a scenario, or undefined when it cannot be scored there. */
+  score(plan: TPlan, scenario: DecisionScenario<TContext>): number | ScenarioScore | undefined;
+  /** A plan without a score in some scenario is dropped (default) or counted as zero there. */
+  missing?: 'drop' | 'zero';
+}
+
+/** Weighted metric id for one scenario, shared with `estimates` and `weightedEstimates`. */
+export const scenarioMetric = (scenarioId: string): string => `scenario:${scenarioId}`;
+
+/**
+ * Score every shortlisted plan in every scenario. Returns plans best first by
+ * weighted total; ties keep the order in which plans were first proposed.
+ */
+export function scoreAcrossScenarios<TPlan, TContext = unknown>(
+  options: ScoreAcrossScenariosOptions<TPlan, TContext>,
+): ScenarioPlanScore<TPlan>[] {
+  const { scenarios } = options;
+  if (!Array.isArray(scenarios) || scenarios.length === 0) {
+    throw new TypeError('scoreAcrossScenarios needs at least one scenario');
+  }
+  const ids = new Set<string>();
+  let weightSum = 0;
+  for (const scenario of scenarios) {
+    assertId(scenario.id, 'scenario id');
+    if (ids.has(scenario.id)) throw new TypeError(`scenario id ${scenario.id} is repeated`);
+    ids.add(scenario.id);
+    if (typeof scenario.weight !== 'number' || !Number.isFinite(scenario.weight) || scenario.weight < 0) {
+      throw new RangeError(`weight for scenario ${scenario.id} must be a non-negative finite number`);
+    }
+    weightSum += scenario.weight;
+  }
+  if (weightSum <= 0) throw new RangeError('scenario weights must not all be zero');
+  const size = options.shortlistSize ?? Number.POSITIVE_INFINITY;
+  if (!(size >= 1)) throw new RangeError('shortlistSize must be at least 1');
+
+  const plans = new Map<string, { plan: TPlan; proposedBy: string[] }>();
+  for (const scenario of scenarios) {
+    let taken = 0;
+    for (const plan of options.shortlist(scenario)) {
+      if (taken >= size) break;
+      const key = options.key(plan);
+      const known = plans.get(key);
+      if (known === undefined) {
+        plans.set(key, { plan, proposedBy: [scenario.id] });
+        taken += 1;
+      } else if (!known.proposedBy.includes(scenario.id)) {
+        known.proposedBy.push(scenario.id);
+        taken += 1;
+      }
+    }
+  }
+
+  const scored: (ScenarioPlanScore<TPlan> & { index: number })[] = [];
+  let index = 0;
+  for (const [key, { plan, proposedBy }] of plans) {
+    const byScenario: Record<string, ScenarioScore> = {};
+    let total = 0;
+    let dropped = false;
+    for (const scenario of scenarios) {
+      const raw = options.score(plan, scenario);
+      let result: ScenarioScore | undefined;
+      if (typeof raw === 'number') result = { score: raw };
+      else if (raw !== undefined) result = { score: raw.score, ...(raw.complete === undefined ? {} : { complete: raw.complete }) };
+      if (result !== undefined && !Number.isFinite(result.score)) {
+        throw new TypeError(`score for plan ${key} in scenario ${scenario.id} must be finite`);
+      }
+      if (result === undefined) {
+        if (options.missing !== 'zero') { dropped = true; break; }
+        result = { score: 0, complete: false };
+      }
+      byScenario[scenario.id] = result;
+      total += (scenario.weight / weightSum) * result.score;
+    }
+    if (!dropped) scored.push({ key, plan, total, byScenario, proposedBy, index: index++ });
+  }
+  return scored
+    .sort((left, right) => right.total - left.total || left.index - right.index)
+    .map(({ index: _index, ...entry }) => entry);
+}
+
+/**
+ * Turn scenario scores into decision candidates: `score` is the weighted total
+ * and each scenario's score is an estimate under `scenarioMetric(id)`, so the
+ * usual selectors, guards and model prompts apply.
+ */
+export function scenarioCandidates<TPlan, TAction = SubmittedAction>(
+  scored: readonly ScenarioPlanScore<TPlan>[],
+  describe: (entry: ScenarioPlanScore<TPlan>) => Omit<DecisionCandidate<TAction>, 'id' | 'score'> & { id?: string },
+): DecisionCandidate<TAction>[] {
+  return scored.map((entry) => {
+    const described = describe(entry);
+    const estimates: Record<string, number> = { ...(described.estimates ?? {}) };
+    for (const [scenarioId, result] of Object.entries(entry.byScenario)) {
+      estimates[scenarioMetric(scenarioId)] = result.score;
+    }
+    return { ...described, id: described.id ?? entry.key, score: entry.total, estimates };
+  });
 }
