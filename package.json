@@ -110,6 +110,10 @@
       "types": "./dist/presentation-client.d.ts",
       "import": "./dist/presentation-client.js"
     },
+    "./match-results": {
+      "types": "./dist/match-results.d.ts",
+      "import": "./dist/match-results.js"
+    },
     "./leaderboard": {
       "types": "./dist/leaderboard.d.ts",
       "import": "./dist/leaderboard.js"
