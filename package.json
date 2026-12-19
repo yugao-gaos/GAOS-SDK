@@ -98,6 +98,14 @@
       "types": "./dist/reasoning-providers.d.ts",
       "import": "./dist/reasoning-providers.js"
     },
+    "./speech-providers": {
+      "types": "./dist/speech-providers.d.ts",
+      "import": "./dist/speech-providers.js"
+    },
+    "./narration": {
+      "types": "./dist/narration.d.ts",
+      "import": "./dist/narration.js"
+    },
     "./benchmark": {
       "types": "./dist/benchmark.d.ts",
       "import": "./dist/benchmark.js"
