@@ -40,7 +40,9 @@ The engine includes:
 - simultaneous movement, resource claims, portals, and arrivals;
 - settlement waves, chain reactions, projectiles, pushes, gates, triggers,
   rays, and transport;
-- seeded randomness, scoring helpers, behavior trees, and solving; and
+- seeded randomness, scoring helpers, behavior trees, and solving;
+- contribution ledgers and exact Shapley values for measuring what each seat
+  or agent adds to a team; and
 - agent environments, transcript re-simulation, and replay helpers.
 
 Use the [mechanism reference](/mechanisms/) for the contract, example, edge
