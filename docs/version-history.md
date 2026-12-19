@@ -3,9 +3,17 @@
 GAOS used the v0.x line to refine its contracts before v1.0. Products should
 review the migration notes before adopting the stable surface.
 
-::: tip Latest release: v1.0.7
-Candidate decisions for AI seats, reasoning providers, and contribution measurement.
+::: tip Latest release: v1.0.8
+Turn rooms, teammate support and scenario scoring for decisions, and statuses.
 :::
+
+## v1.0.8: turn rooms, teammate support, scenarios, statuses
+
+Turn-based games can be hosted with `/room-host`, including AI seats and
+single-use seat tickets. Decisions can ask teammates for support and score
+plans across weighted scenarios. `/statuses` models timed effects, stacking
+keywords and conditions. All additive. See the
+[release notes](/releases#v108).
 
 ## v1.0.7: candidate decisions and contributions
 
