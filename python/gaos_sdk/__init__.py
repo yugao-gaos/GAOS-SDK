@@ -167,4 +167,4 @@ __all__ = [
     "parse_verifier_reference",
     "verifier_reference_from_replay",
 ]
-__version__ = "1.0.8"
+__version__ = "1.0.9"
