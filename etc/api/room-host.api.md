@@ -106,6 +106,9 @@ interface ControlTransitionReceipt {
 }
 
 // @public
+export function createIdleHints(options: IdleHintsOptions): IdleHints;
+
+// @public
 const GAOS_REPLAY_DERIVED_SEEDS: "gaos.run-level-seed.v1";
 
 // @public
@@ -149,6 +152,46 @@ interface HostControlTransitionReceipt {
     tick: number;
     // (undocumented)
     transitionRevision: number;
+}
+
+// @public
+export interface IdleHint {
+    // (undocumented)
+    key: string;
+    // (undocumented)
+    message: string;
+    // (undocumented)
+    seat: string;
+}
+
+// @public
+export interface IdleHintDecision {
+    key: string;
+    message(): string | undefined;
+}
+
+// @public
+export interface IdleHints {
+    activity(): void;
+    cancel(): void;
+    check(): void;
+    readonly hint: IdleHint | undefined;
+}
+
+// @public
+export type IdleHintScheduler = (callback: () => void, ms: number) => () => void;
+
+// @public (undocumented)
+export interface IdleHintsOptions {
+    checkEveryMs?: number;
+    idleMs?: number;
+    now?(): number;
+    onClear?(hint: IdleHint): void;
+    onHint(hint: IdleHint): void;
+    read(seat: string): IdleHintDecision | undefined;
+    schedule?: IdleHintScheduler | false;
+    seat: string;
+    suspended?(): boolean;
 }
 
 // @public (undocumented)
