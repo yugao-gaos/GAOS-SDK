@@ -3,6 +3,32 @@
 For the public chronological changelog, see the
 [complete version history](/version-history).
 
+## v1.0.7
+
+Additive release. No migration is needed.
+
+### Candidate decisions
+
+`/decision` splits an AI decision into a product-owned candidate generator and
+a selector. Rule selectors (`firstCandidate`, `highestScore`,
+`weightedEstimates`, `seededPick`), a `modelSelector` and `selectInOrder` are
+included, and `decide` always falls back to the first legal candidate.
+`fromDecisionPipeline` binds a pipeline to a seat, so `ControlSourceKind` gains
+`'decision-pipeline'`. See [candidate decisions](/decision).
+
+### Reasoning providers
+
+`/reasoning-providers` adds OpenAI-compatible chat completions and Ollama
+providers that implement `ExperienceReasoningProvider`. The reasoning
+`completed` event may now carry optional `usage`.
+
+### Contributions and Shapley values
+
+The engine adds `ContributionLedger` for crediting effects from a provider to a
+beneficiary by stage and metric, and `shapleyValues` for exact per-player
+shares of a cooperative result (up to `SHAPLEY_MAX_PLAYERS`, 16). See
+[contributions and Shapley values](/mechanisms/contributions).
+
 ## v1.0.6
 
 Hosted games can opt into request and WebSocket checks via `/transport-guards`
