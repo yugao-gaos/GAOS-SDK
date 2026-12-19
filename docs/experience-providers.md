@@ -67,3 +67,11 @@ therefore either run the host locally, use a local application/bridge, or
 connect the browser to an explicitly trusted local endpoint. Provider
 selection does not weaken that network boundary.
 
+
+## Concrete providers
+
+`@yugao-gaos/gaos-sdk/reasoning-providers` and
+`@yugao-gaos/gaos-sdk/speech-providers` implement the reasoning and
+speech-synthesis contracts for common HTTP services and the browser.
+[Speech and narration](/narration) describes the speech adapters and a
+finalize-then-synthesize-then-cache pipeline built on them.
