@@ -17,6 +17,9 @@ export interface AnswerSupportOptions<TAction = SubmittedAction> {
 export function answerSupportRequest<TAction = SubmittedAction>(request: SupportRequest, teammate: ControlSubject, candidates: readonly DecisionCandidate<TAction>[], options?: AnswerSupportOptions<TAction>): SupportReply;
 
 // @public
+export function askChatReplies(options: ChatRepliesOptions, request: ChatRepliesRequest): Promise<ChatRepliesResult>;
+
+// @public
 export const assumesSupportTag: (need: string) => string;
 
 // @public
@@ -42,6 +45,82 @@ export type CandidateSelectorKind = 'rule' | 'model' | 'custom';
 
 // @public
 type Cell = [number, number];
+
+// @public
+export interface ChatLine {
+    // (undocumented)
+    line: string;
+    round?: string | number;
+    speaker: string;
+}
+
+// @public (undocumented)
+export interface ChatRepliesOptions {
+    direction: string | ((request: ChatRepliesRequest) => string);
+    emptyAttempts?: number;
+    // (undocumented)
+    formatPrompt?: (input: ChatRepliesPromptInput) => readonly ExperienceReasoningMessage[];
+    maxLineLength?: number;
+    // (undocumented)
+    maxOutputTokens?: number;
+    maxReplies?: number;
+    providers: readonly ExperienceReasoningProvider[];
+    repeatThreshold?: number;
+    // (undocumented)
+    temperature?: number;
+    timeoutMs: number;
+}
+
+// @public (undocumented)
+export interface ChatRepliesPromptInput {
+    // (undocumented)
+    direction: string;
+    // (undocumented)
+    maxReplies: number;
+    // (undocumented)
+    request: ChatRepliesRequest;
+}
+
+// @public (undocumented)
+export interface ChatRepliesRequest {
+    // (undocumented)
+    responders: readonly ChatResponder[];
+    said?: {
+        speaker: string;
+        line: string;
+    };
+    // (undocumented)
+    signal?: AbortSignal;
+    table?: string;
+    // (undocumented)
+    transcript?: readonly ChatLine[];
+}
+
+// @public (undocumented)
+export interface ChatRepliesResult {
+    fallback?: DecisionFallbackReason;
+    // (undocumented)
+    replies: readonly ChatReply[];
+    // (undocumented)
+    usage?: ExperienceReasoningUsage;
+}
+
+// @public (undocumented)
+export interface ChatReply {
+    // (undocumented)
+    line: string;
+    // (undocumented)
+    who: string;
+}
+
+// @public
+export interface ChatResponder {
+    about?: string;
+    id: string;
+    // (undocumented)
+    name: string;
+    spoke?: string;
+}
 
 // @public
 export function collectSupport(request: SupportRequest, teammates: readonly ControlSubject[], replies: readonly SupportReply[]): SupportOutcome;
@@ -236,13 +315,21 @@ export interface DecisionStep {
 
 // @public
 export interface DecisionTalk {
+    lockedIn?: readonly string[];
     // (undocumented)
     persona?: string;
     // (undocumented)
     speaker: string;
     spoke?: string;
     table?: string;
+    transcript?: readonly ChatLine[];
 }
+
+// @public
+export const DEFAULT_REPLAN_RULE: string;
+
+// @public
+export function defaultChatRepliesPrompt(input: ChatRepliesPromptInput): ExperienceReasoningMessage[];
 
 // @public
 export function defaultModelPrompt<TObservation, TAction>(input: ModelPromptInput<TObservation, TAction>): ExperienceReasoningMessage[];
@@ -334,6 +421,15 @@ interface ExperienceReasoningUsage {
 export function firstCandidate<TObservation = unknown, TAction = SubmittedAction>(id?: string): RankingSelector<TObservation, TAction>;
 
 // @public
+export function formatTranscript(lines: readonly ChatLine[], options?: FormatTranscriptOptions): string;
+
+// @public (undocumented)
+export interface FormatTranscriptOptions {
+    heading?: (round: string | number) => string;
+    limit?: number;
+}
+
+// @public
 export function fromDecisionPipeline<TObservation>(id: string, generator: CandidateGenerator<TObservation, SubmittedAction>, selector: CandidateSelector<TObservation, SubmittedAction>, options?: DecisionPipelineOptions<TObservation>): ControlSource<TObservation>;
 
 // @public
@@ -350,6 +446,9 @@ type JsonPrimitive = string | number | boolean | null;
 
 // @public (undocumented)
 type JsonValue = JsonPrimitive | JsonObject | JsonValue[];
+
+// @public
+export function lastLineBy(lines: readonly ChatLine[], speaker: string, round?: string | number): string | undefined;
 
 // @public
 type LocationCoord = Cell | string | number;
@@ -411,6 +510,12 @@ export interface ModelSelectorOptions<TObservation = unknown, TAction = Submitte
     topN?: number;
 }
 
+// @public
+export function parseChatReplies(text: string, responderIds: readonly string[], options?: {
+    maxReplies?: number;
+    maxLineLength?: number;
+}): ChatReply[] | null;
+
 // @public (undocumented)
 export interface ParsedModelPick {
     index: number;
@@ -441,6 +546,9 @@ export interface RankingSelector<TObservation = unknown, TAction = SubmittedActi
     rank(request: DecisionRequest<TObservation, TAction>, candidates: readonly DecisionCandidate<TAction>[]): readonly RankedCandidate[];
     readonly weights?: Readonly<Record<string, number>>;
 }
+
+// @public
+export function repeatsLine(line: string, earlier: string | undefined, threshold?: number): boolean;
 
 // @public (undocumented)
 interface RevealEnvelope {
@@ -592,6 +700,16 @@ export interface SupportSelectorOptions<TObservation = unknown, TAction = Submit
 
 // @public (undocumented)
 export type SupportStatus = 'promised' | 'refused' | 'unknown';
+
+// @public
+export function teammateChatSelector<TObservation = unknown, TAction = SubmittedAction>(options: TeammateChatSelectorOptions<TObservation, TAction>): CandidateSelector<TObservation, TAction>;
+
+// @public (undocumented)
+export interface TeammateChatSelectorOptions<TObservation = unknown, TAction = SubmittedAction> extends Omit<ModelSelectorOptions<TObservation, TAction>, 'line'> {
+    firstLine?: 'required' | 'optional';
+    repeatThreshold?: number;
+    replanRule?: string;
+}
 
 // @public
 export function weightedEstimates<TObservation = unknown, TAction = SubmittedAction>(options: WeightedEstimatesOptions): RankingSelector<TObservation, TAction>;

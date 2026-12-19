@@ -29,6 +29,13 @@ export interface DecisionTalk {
   table?: string;
   /** What this speaker already said in the current exchange. */
   spoke?: string;
+  /** Who said what, in order. The default prompt shows the latest lines, grouped by round. */
+  transcript?: readonly ChatLine[];
+  /**
+   * Teammates whose plans are already locked in, as plain text (names, or
+   * names with their plan). An empty array means nobody has locked in yet.
+   */
+  lockedIn?: readonly string[];
 }
 
 /** One decision to make. The observation must be scoped to what the subject may know. */
@@ -543,6 +550,13 @@ export function defaultModelPrompt<TObservation, TAction>(
   if (request.talk !== undefined) {
     lines.push(`You are ${request.talk.persona ?? request.talk.speaker}`);
     if (request.talk.table) lines.push('', request.talk.table);
+    if (request.talk.lockedIn !== undefined) {
+      lines.push('', request.talk.lockedIn.length > 0
+        ? `Already locked in: ${request.talk.lockedIn.join(', ')}.`
+        : 'Nobody has locked a plan in yet.');
+    }
+    const said = request.talk.transcript === undefined ? '' : formatTranscript(request.talk.transcript);
+    if (said) lines.push('', said);
     if (request.talk.spoke) lines.push('', `Your earlier line: "${request.talk.spoke}"`);
   }
   if (weights !== undefined && Object.keys(weights).length > 0) {
@@ -1122,4 +1136,337 @@ export function scenarioCandidates<TPlan, TAction = SubmittedAction>(
     }
     return { ...described, id: described.id ?? entry.key, score: entry.total, estimates };
   });
+}
+
+/*
+ * Teammate chat.
+ *
+ * AI teammates can talk plans over before they act: each one picks one of its
+ * own rule-generated candidates through the model selector and says a short
+ * line. When someone speaks after a teammate has already spoken, that teammate
+ * may choose again; it should answer what was said rather than repeat itself,
+ * and it may stay silent. Teammates whose plans are already locked in can still
+ * answer in words. The product owns the voices, the prompt wording, the model,
+ * and when anyone is asked; the SDK keeps the transcript, the repeat rule, and
+ * the parsing.
+ */
+
+/** One line said in a conversation, in the order it was said. */
+export interface ChatLine {
+  /** Display name of whoever said it. */
+  speaker: string;
+  line: string;
+  /** Product-defined round or exchange, for example a turn number. */
+  round?: string | number;
+}
+
+export interface FormatTranscriptOptions {
+  /** Most lines shown; the latest are kept. Default 40. */
+  limit?: number;
+  /** Heading printed when the round changes. Defaults to `— Round <n> —`. */
+  heading?: (round: string | number) => string;
+}
+
+const collapse = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+function defaultRoundHeading(round: string | number): string {
+  return typeof round === 'number' ? `— Round ${round} —` : `— ${round} —`;
+}
+
+/**
+ * Plain-text transcript: `speaker: line`, oldest first, with a heading each
+ * time the round changes. Empty lines are skipped and rounds without lines get
+ * no heading. Returns '' when nothing was said.
+ */
+export function formatTranscript(lines: readonly ChatLine[], options: FormatTranscriptOptions = {}): string {
+  const limit = options.limit ?? 40;
+  if (!Number.isSafeInteger(limit) || limit < 1) throw new RangeError('transcript limit must be a positive integer');
+  const heading = options.heading ?? defaultRoundHeading;
+  const said = lines
+    .map((entry) => ({ ...entry, line: collapse(entry.line) }))
+    .filter((entry) => entry.line.length > 0)
+    .slice(-limit);
+  const out: string[] = [];
+  let current: string | number | undefined;
+  for (const entry of said) {
+    if (entry.round !== undefined && entry.round !== current) out.push(heading(entry.round));
+    current = entry.round;
+    out.push(`${entry.speaker}: ${entry.line}`);
+  }
+  return out.join('\n');
+}
+
+/** The latest non-empty line by `speaker`, only within `round` when given. */
+export function lastLineBy(
+  lines: readonly ChatLine[],
+  speaker: string,
+  round?: string | number,
+): string | undefined {
+  for (let index = lines.length - 1; index >= 0; index--) {
+    const entry = lines[index]!;
+    if (entry.speaker !== speaker || (round !== undefined && entry.round !== round)) continue;
+    const said = collapse(entry.line);
+    if (said) return said;
+  }
+  return undefined;
+}
+
+const chatWords = (text: string): string[] =>
+  text.toLowerCase().match(/[\p{L}\p{N}]+(?:['’][\p{L}\p{N}]+)*/gu) ?? [];
+
+/**
+ * Whether `line` mostly says again what `earlier` said: at least `threshold`
+ * (default 0.6) of its words already appear in the earlier line.
+ */
+export function repeatsLine(line: string, earlier: string | undefined, threshold = 0.6): boolean {
+  if (!Number.isFinite(threshold) || threshold <= 0 || threshold > 1) {
+    throw new RangeError('repeat threshold must be in (0, 1]');
+  }
+  if (earlier === undefined) return false;
+  const before = new Set(chatWords(earlier));
+  const now = chatWords(line);
+  if (now.length === 0 || before.size === 0) return false;
+  return now.filter((word) => before.has(word)).length / now.length >= threshold;
+}
+
+/** Added to the direction when a teammate chooses again after someone spoke. */
+export const DEFAULT_REPLAN_RULE = 'You already spoke in this exchange (your earlier line is given) and are choosing '
+  + 'again because someone spoke since. Answer what they said in a new line; never repeat or reword your earlier '
+  + 'line. If you have nothing new to say, leave the line empty.';
+
+export interface TeammateChatSelectorOptions<TObservation = unknown, TAction = SubmittedAction>
+  extends Omit<ModelSelectorOptions<TObservation, TAction>, 'line'> {
+  /** Line policy when the speaker has not spoken yet in this exchange. Default 'required'. */
+  firstLine?: 'required' | 'optional';
+  /** Appended to the direction when `talk.spoke` is set. Pass '' to append nothing. */
+  replanRule?: string;
+  /** See `repeatsLine`. A line that repeats `talk.spoke` is dropped and the pick kept. Default 0.6. */
+  repeatThreshold?: number;
+}
+
+/**
+ * A model selector for one teammate in a conversation. The first time the
+ * speaker talks (no `talk.spoke`) a line is required by default; when it
+ * chooses again after someone spoke, the line is optional, the re-plan rule is
+ * added to the direction, and a line that repeats the earlier one is dropped
+ * while the pick is kept. Like `modelSelector`, it returns null on any failure,
+ * so `decide` falls back to the rule pick with no line.
+ */
+export function teammateChatSelector<TObservation = unknown, TAction = SubmittedAction>(
+  options: TeammateChatSelectorOptions<TObservation, TAction>,
+): CandidateSelector<TObservation, TAction> {
+  const { firstLine, replanRule, repeatThreshold, ...rest } = options;
+  const threshold = repeatThreshold ?? 0.6;
+  repeatsLine('', undefined, threshold); // validates the threshold
+  const rule = replanRule ?? DEFAULT_REPLAN_RULE;
+  const inner = modelSelector<TObservation, TAction>({
+    ...rest,
+    direction: (request) => {
+      const base = typeof options.direction === 'function' ? options.direction(request) : options.direction;
+      return request.talk?.spoke && rule ? [base, rule].filter(Boolean).join('\n\n') : base;
+    },
+    line: (request) => (request.talk?.spoke ? 'optional' : firstLine ?? 'required'),
+  });
+  return {
+    id: inner.id,
+    kind: 'model',
+    async select(request, candidates) {
+      const selection = await inner.select(request, candidates);
+      if (selection?.line === undefined || !repeatsLine(selection.line, request.talk?.spoke, threshold)) {
+        return selection;
+      }
+      const { line: _repeated, ...quiet } = selection;
+      return quiet;
+    },
+  };
+}
+
+/** Someone who may answer a line without choosing anything, for example a teammate already locked in. */
+export interface ChatResponder {
+  /** Id the model answers with. Unique within one request. */
+  id: string;
+  name: string;
+  /** Persona, style, and what they know, as product text. */
+  about?: string;
+  /** What this responder already said in the current exchange. */
+  spoke?: string;
+}
+
+export interface ChatReply {
+  who: string;
+  line: string;
+}
+
+export interface ChatRepliesRequest {
+  /** Plain text of what is shown to everyone. */
+  table?: string;
+  transcript?: readonly ChatLine[];
+  /** The line being answered. Without it a responder may make one remark. */
+  said?: { speaker: string; line: string };
+  responders: readonly ChatResponder[];
+  signal?: AbortSignal;
+}
+
+export interface ChatRepliesPromptInput {
+  request: ChatRepliesRequest;
+  direction: string;
+  maxReplies: number;
+}
+
+export interface ChatRepliesOptions {
+  /** Providers tried in order. */
+  providers: readonly ExperienceReasoningProvider[];
+  /** Product system prompt: voices, tone, what responders may speak about. */
+  direction: string | ((request: ChatRepliesRequest) => string);
+  /** Overall budget for all attempts and providers. */
+  timeoutMs: number;
+  maxOutputTokens?: number;
+  temperature?: number;
+  /** Most replies kept. Default 2. */
+  maxReplies?: number;
+  /** Longer replies are dropped. Default 200 characters. */
+  maxLineLength?: number;
+  /** Attempts per provider when the model answers with nothing at all. Default 2. */
+  emptyAttempts?: number;
+  /** A reply that repeats its responder's `spoke` is dropped. Default 0.6; see `repeatsLine`. */
+  repeatThreshold?: number;
+  formatPrompt?: (input: ChatRepliesPromptInput) => readonly ExperienceReasoningMessage[];
+}
+
+export interface ChatRepliesResult {
+  replies: readonly ChatReply[];
+  usage?: ExperienceReasoningUsage;
+  /** Set when the model gave no usable answer; replies is then empty. */
+  fallback?: DecisionFallbackReason;
+}
+
+/** Default prompt for `askChatReplies`. */
+export function defaultChatRepliesPrompt(input: ChatRepliesPromptInput): ExperienceReasoningMessage[] {
+  const { request, maxReplies } = input;
+  const lines: string[] = [];
+  if (request.table) lines.push(request.table, '');
+  const said = request.transcript === undefined ? '' : formatTranscript(request.transcript);
+  if (said) lines.push(said, '');
+  lines.push(request.said === undefined
+    ? 'Nobody has asked anything; one responder may make one remark.'
+    : `${request.said.speaker} just said: "${collapse(request.said.line)}"`);
+  lines.push('', 'Responders:');
+  for (const responder of request.responders) {
+    const about = responder.about ? `: ${collapse(responder.about)}` : '';
+    const spoke = responder.spoke ? ` Said already: "${collapse(responder.spoke)}"` : '';
+    lines.push(`- id ${responder.id} (${responder.name})${about}${spoke}`);
+  }
+  lines.push('', `Answer with JSON only: {"replies": [{"who": "<responder id>", "line": "<what they say>"}]} `
+    + `(at most ${maxReplies}; an empty list is fine).`);
+  return [
+    { role: 'system', content: input.direction },
+    { role: 'user', content: lines.join('\n') },
+  ];
+}
+
+/**
+ * Read {"replies": [{"who": id, "line": "..."}]} from model text. Entries from
+ * unknown or repeated responders, and empty or over-long lines, are skipped;
+ * at most `maxReplies` are kept. Returns null when the text holds no such object.
+ */
+export function parseChatReplies(
+  text: string,
+  responderIds: readonly string[],
+  options: { maxReplies?: number; maxLineLength?: number } = {},
+): ChatReply[] | null {
+  const match = text.match(/\{[\s\S]*\}/);
+  if (match === null) return null;
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(match[0]);
+  } catch {
+    return null;
+  }
+  if (parsed === null || typeof parsed !== 'object') return null;
+  const { replies } = parsed as { replies?: unknown };
+  if (!Array.isArray(replies)) return null;
+  const max = options.maxReplies ?? 2;
+  const maxLength = options.maxLineLength ?? 200;
+  const allowed = new Set(responderIds);
+  const seen = new Set<string>();
+  const out: ChatReply[] = [];
+  for (const reply of replies) {
+    if (out.length >= max) break;
+    if (reply === null || typeof reply !== 'object') continue;
+    const { who, line } = reply as { who?: unknown; line?: unknown };
+    if (typeof who !== 'string' || !allowed.has(who) || seen.has(who) || typeof line !== 'string') continue;
+    const said = collapse(line);
+    if (!said || said.length > maxLength) continue;
+    seen.add(who);
+    out.push({ who, line: said });
+  }
+  return out;
+}
+
+/**
+ * Ask a model which responders answer a line, and what they say. Never throws
+ * for a model failure: on timeout, error, or an unusable answer it returns no
+ * replies and says why in `fallback`.
+ */
+export async function askChatReplies(
+  options: ChatRepliesOptions,
+  request: ChatRepliesRequest,
+): Promise<ChatRepliesResult> {
+  if (!Array.isArray(options.providers) || options.providers.length === 0) {
+    throw new TypeError('askChatReplies needs at least one reasoning provider');
+  }
+  if (!Number.isFinite(options.timeoutMs) || options.timeoutMs <= 0) {
+    throw new RangeError('askChatReplies timeoutMs must be positive');
+  }
+  const maxReplies = options.maxReplies ?? 2;
+  if (!Number.isSafeInteger(maxReplies) || maxReplies < 1) {
+    throw new RangeError('askChatReplies maxReplies must be a positive integer');
+  }
+  const threshold = options.repeatThreshold ?? 0.6;
+  repeatsLine('', undefined, threshold); // validates the threshold
+  const ids = new Set<string>();
+  for (const responder of request.responders) {
+    assertId(responder.id, 'responder id');
+    if (ids.has(responder.id)) throw new TypeError(`duplicate responder id: ${responder.id}`);
+    ids.add(responder.id);
+  }
+  if (ids.size === 0 || request.signal?.aborted) return { replies: [] };
+  const direction = typeof options.direction === 'function' ? options.direction(request) : options.direction;
+  const messages = (options.formatPrompt ?? defaultChatRepliesPrompt)({ request, direction, maxReplies });
+  const attempts = options.emptyAttempts ?? 2;
+  const deadline = linkedTimeout(request.signal, options.timeoutMs);
+  let usage: ExperienceReasoningUsage | undefined;
+  let failed = false;
+  const result = (replies: readonly ChatReply[], fallback?: DecisionFallbackReason): ChatRepliesResult => ({
+    replies,
+    ...(usage === undefined ? {} : { usage }),
+    ...(fallback === undefined ? {} : { fallback }),
+  });
+  try {
+    for (const provider of options.providers) {
+      for (let attempt = 0; attempt < attempts; attempt++) {
+        if (deadline.signal.aborted) return result([], 'error');
+        let reply: { text: string; usage?: ExperienceReasoningUsage };
+        try {
+          reply = await collectText(provider, messages, options.maxOutputTokens ?? 200, options.temperature, deadline.signal);
+        } catch {
+          if (deadline.signal.aborted) return result([], 'error');
+          failed = true;
+          break; // provider failed: try the next provider
+        }
+        usage = addUsage(usage, reply.usage);
+        if (!reply.text.trim()) continue;
+        const parsed = parseChatReplies(reply.text, [...ids], {
+          maxReplies,
+          ...(options.maxLineLength === undefined ? {} : { maxLineLength: options.maxLineLength }),
+        });
+        if (parsed === null) return result([], 'invalid');
+        const spoke = new Map(request.responders.map((responder) => [responder.id, responder.spoke]));
+        return result(parsed.filter((entry) => !repeatsLine(entry.line, spoke.get(entry.who), threshold)));
+      }
+    }
+    return result([], failed ? 'error' : 'null');
+  } finally {
+    deadline.dispose();
+  }
 }

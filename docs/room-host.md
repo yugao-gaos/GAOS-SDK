@@ -58,7 +58,9 @@ from an alarm or a queue, and `maxStepsPerAdvance` to bound one call. The
 idempotency keys of room moves and AI commands default to `room:<revision>` and
 `ai:<revision>`; `hostMoveId` and `aiSubmissionId` keep an existing format.
 
-`room.transcript()` returns the accepted events for replay verification.
+`room.transcript()` returns the accepted events for replay verification; see
+[match results](/match-results) for binding a room to a match and verifying
+its result.
 `room.state()` is the room's own state, hidden information included: never
 send it to a player.
 
