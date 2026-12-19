@@ -63,6 +63,7 @@ export default defineConfig({
           { text: 'Mechanisms', link: '/mechanisms/' },
           { text: 'Real-time games', link: '/high-frequency' },
           { text: 'Agentic play', link: '/agentic-play' },
+          { text: 'Candidate decisions', link: '/decision' },
           { text: 'Room agents', link: '/room-agents' },
           { text: 'Speech input boundaries', link: '/speech-input' },
           { text: 'Experience providers', link: '/experience-providers' },
@@ -141,6 +142,7 @@ export default defineConfig({
         text: 'Agents and integration',
         items: [
           { text: 'Agentic play', link: '/agentic-play' },
+          { text: 'Candidate decisions', link: '/decision' },
           { text: 'Room agents', link: '/room-agents' },
           { text: 'Experience providers', link: '/experience-providers' },
           { text: 'Presentation cues', link: '/presentation-cues' },

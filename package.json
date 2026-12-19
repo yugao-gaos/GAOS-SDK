@@ -82,6 +82,14 @@
       "types": "./dist/experience-providers.d.ts",
       "import": "./dist/experience-providers.js"
     },
+    "./decision": {
+      "types": "./dist/decision.d.ts",
+      "import": "./dist/decision.js"
+    },
+    "./reasoning-providers": {
+      "types": "./dist/reasoning-providers.d.ts",
+      "import": "./dist/reasoning-providers.js"
+    },
     "./benchmark": {
       "types": "./dist/benchmark.d.ts",
       "import": "./dist/benchmark.js"

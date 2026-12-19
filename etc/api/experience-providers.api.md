@@ -109,6 +109,7 @@ export type ExperienceReasoningEvent = {
     delta: string;
 } | {
     type: 'completed';
+    usage?: ExperienceReasoningUsage;
 };
 
 // @public (undocumented)
@@ -142,6 +143,15 @@ export interface ExperienceReasoningRequest {
     };
     // (undocumented)
     temperature?: number;
+}
+
+// @public
+export interface ExperienceReasoningUsage {
+    costUsd?: number;
+    // (undocumented)
+    inputTokens?: number;
+    // (undocumented)
+    outputTokens?: number;
 }
 
 // @public (undocumented)

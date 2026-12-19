@@ -38,9 +38,17 @@ export interface ExperienceReasoningRequest {
     | { kind: 'json'; schema?: JsonValue };
 }
 
+/** Provider-reported usage. Every field is optional because providers differ. */
+export interface ExperienceReasoningUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  /** Cost as the provider charged it, when it reports one. */
+  costUsd?: number;
+}
+
 export type ExperienceReasoningEvent =
   | { type: 'text_delta'; delta: string }
-  | { type: 'completed' };
+  | { type: 'completed'; usage?: ExperienceReasoningUsage };
 
 export interface ExperienceReasoningProvider
   extends ExperienceProviderBase<'reasoning'> {
