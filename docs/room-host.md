@@ -85,6 +85,44 @@ const seat = await tickets.redeem(ticketFromUrl, verifiedPlayer);
 once. `InMemorySeatTicketStore` is the reference implementation; a durable host
 can implement the same three methods over a table.
 
+## Idle hints
+
+`createIdleHints` watches the decision one seat is being asked to make and,
+once that seat has been idle for a while, hands the product one hint for that
+decision. It only reads: it never submits a command and never touches the
+room. It has no DOM dependency, so the product decides what counts as activity
+and how the hint is shown.
+
+```ts
+import { createIdleHints } from '@yugao-gaos/gaos-sdk/room-host';
+
+const hints = createIdleHints({
+  seat: 'north',
+  read: (seat) => view.waitingFor.includes(seat)
+    ? { key: view.promptId, message: () => hintFor(view, seat) }
+    : undefined,
+  onHint: (hint) => showHint(hint.message),
+  onClear: () => hideHint(),
+  idleMs: 25_000,                         // default
+  suspended: () => document.hidden,       // optional
+});
+
+addEventListener('pointerdown', () => hints.activity());
+// later
+hints.cancel();
+```
+
+- The wait starts at the first check that sees a decision, after
+  `activity()`, and whenever the decision `key` changes.
+- Each decision key gets at most one hint. Activity hides it without bringing
+  it back for the same decision; a new key, no decision, or `suspended()`
+  returning true hides it and waits again.
+- When `message()` returns nothing, the next check tries again.
+- `cancel()` stops the timer, hides the hint, and makes later calls do nothing.
+- Checks run every `checkEveryMs` (500 ms by default) through `setInterval`.
+  Pass `now` and `schedule` to drive it from another clock or timer, or
+  `schedule: false` to call `hints.check()` yourself.
+
 Fixed-rate rooms keep using `SessionKernelHost` directly; see
 [authoritative sessions](/session-and-integrity) and
 [real-time games](/high-frequency).

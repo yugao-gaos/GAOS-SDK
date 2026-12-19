@@ -292,6 +292,19 @@ export async function openTurnRoom<
 }
 
 /* ----------------------------------------------------------------------- */
+/* Idle hints                                                               */
+/* ----------------------------------------------------------------------- */
+
+export {
+  createIdleHints,
+  type IdleHint,
+  type IdleHintDecision,
+  type IdleHints,
+  type IdleHintScheduler,
+  type IdleHintsOptions,
+} from './idle-hints.js';
+
+/* ----------------------------------------------------------------------- */
 /* Seats and tickets                                                        */
 /* ----------------------------------------------------------------------- */
 
