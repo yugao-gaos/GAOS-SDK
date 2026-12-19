@@ -450,3 +450,41 @@ versions keep their historical rules. The TypeScript and Python parsers share a
 canonical v1.8 prefix fixture and version-gated schema. Python checks the wire
 contract; reducer execution and completion-position verification remain in the
 TypeScript engine.
+
+## Grouping frames into steps
+
+One action often lands as several verified frames: a seat moves, attacks, the
+attack hits and damage is dealt. `groupReplaySteps(frames, options)` merges
+consecutive frames into steps for a replay viewer and writes a "who does what"
+line for each step. The SDK reads no event type of its own; the product says
+which event types are actions, who acted and how to name them.
+
+```ts
+import { groupReplaySteps, replayStepAtFrame, replayStepsOf } from '@yugao-gaos/gaos-sdk/engine';
+
+const steps = groupReplaySteps(frames, {
+  actionTypes: ['move', 'attack'],          // every other event is an effect
+  actorOf: (event) => event.seat,
+  nameOf: (seat) => seatNames[seat] ?? seat,
+  describe: (event) => event.type,          // optional
+});
+// [{ firstFrame: 1, lastFrame: 4, actors: ['north'], actions: [...], line: 'North · move, attack' }, ...]
+
+replayStepsOf(steps, 'north');   // indexes of the steps north acted in
+replayStepAtFrame(steps, 3);     // index of the step that holds frame 3
+```
+
+- A frame with no action events joins the current step as its effects.
+- A frame whose actions all belong to actions already in the current step
+  joins it too, so simultaneous actions of several seats share one step. Any
+  other action starts a new step.
+- Actions are told apart by actor by default. Pass `actionKeyOf` (for example
+  a command id) to keep two consecutive actions of one actor apart.
+- Frames before the first action form a step with no actors and an empty line.
+- Every frame belongs to exactly one step, in frame order. `formatLine`
+  replaces the default `names · descriptions` line, and `typeOf` reads an
+  event type other than a string `type` property.
+
+Frames can be any objects with an `events` array, such as presentation frames
+or the per-transition events a product keeps alongside a verified replay.
+Grouping is presentation only: it never changes the artifact or its recheck.

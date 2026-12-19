@@ -101,6 +101,18 @@ export {
   type ContributionRecord,
 } from './contributions.js';
 export {
+  DecisionStopwatch,
+  decisionTimingStats,
+  summarizeDecisionTimes,
+  type DecisionStopwatchOptions,
+  type DecisionTimingRecord,
+  type DecisionTimingStats,
+  type DecisionTimingStatus,
+  type DecisionTimingSummary,
+  type OpenDecisionTiming,
+  type PendingDecision,
+} from './decision-timing.js';
+export {
   defineDie,
   rollDie,
   standardDie,
@@ -255,6 +267,14 @@ export {
   type TranscriptHeader,
   type TranscriptVisibility,
 } from './replay.js';
+export {
+  groupReplaySteps,
+  replayStepAtFrame,
+  replayStepsOf,
+  type ReplayStep,
+  type ReplayStepFrame,
+  type ReplayStepOptions,
+} from './replay-steps.js';
 export {
   GAOS_REPLAY_DERIVED_SEEDS,
   GAOS_REPLAY_EXTENSION,

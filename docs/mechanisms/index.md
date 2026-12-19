@@ -68,6 +68,7 @@ the [settlement kernel](/settlement).
 | [Transport and interlocks](transport.md) | Directed proposals, repeated passes, linked components, and stabilization |
 | [Deterministic randomness](randomness.md) | Seeded streams, event-keyed rolls, and permutations |
 | [Contributions and Shapley values](contributions.md) | Who helped whom, and each seat's exact share of a team result |
+| [Decision timing](decision-timing.md) | How long each seat takes per decision, outside match state and replay |
 | [Scoring and budgets](scoring.md) | Threshold scoring, failure precedence, and threshold suggestions |
 | [Solver](solver.md) | Breadth-first minimum-action search over an injected reducer |
 | [Portable replay and verification](replay.md) | Cross-platform JSONL evidence, transcript permutation checks, and multi-level deterministic re-simulation |

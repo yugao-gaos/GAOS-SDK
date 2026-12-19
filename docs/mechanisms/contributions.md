@@ -51,3 +51,6 @@ seats that are played and the rest left out or handed to a baseline policy.
 The product decides what counts as a contribution, which stage an amount
 belongs to, which outcomes count as a win, and how each group of seats is
 played. The SDK does not interpret metric names.
+
+To measure how long each seat takes over its decisions, see
+[decision timing](decision-timing.md).

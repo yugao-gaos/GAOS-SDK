@@ -60,7 +60,7 @@ try {
       "if (engine.GAOS_REPLAY_INTERACTION_FORMAT_VERSION !== '1.4') process.exit(1);",
       "for (const entry of ['session-host', 'benchmark', 'ecosystem', 'evidence', 'statuses',",
       "  'leaderboard', 'presentation-client', 'seat-control', 'room-agent',",
-      "  'room-agent-runtime', 'room-interaction', 'presentation-cues', 'room-host']) {",
+      "  'room-agent-runtime', 'room-interaction', 'presentation-cues', 'room-host', 'match-results']) {",
       "  await import(`${sdk}/${entry}`);",
       '}',
     ].join('\n'),

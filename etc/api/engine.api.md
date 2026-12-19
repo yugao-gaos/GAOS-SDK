@@ -698,6 +698,78 @@ export interface DealSpec {
 }
 
 // @public
+export class DecisionStopwatch<TSeat extends string = string, TPhase extends string = string> {
+    constructor(options?: DecisionStopwatchOptions);
+    abandon(seat: TSeat): DecisionTimingRecord<TSeat, TPhase> | undefined;
+    current(seat: TSeat): OpenDecisionTiming<TSeat, TPhase> | undefined;
+    pause(): void;
+    get paused(): boolean;
+    pending(): OpenDecisionTiming<TSeat, TPhase>[];
+    get records(): readonly DecisionTimingRecord<TSeat, TPhase>[];
+    reset(): DecisionTimingRecord<TSeat, TPhase>[];
+    resume(): void;
+    start(decision: PendingDecision<TSeat, TPhase>): void;
+    stop(seat: TSeat): DecisionTimingRecord<TSeat, TPhase> | undefined;
+    summary(): DecisionTimingSummary<TSeat, TPhase>;
+    sync(pending: Iterable<PendingDecision<TSeat, TPhase>>): void;
+}
+
+// @public (undocumented)
+export interface DecisionStopwatchOptions {
+    now?: () => number;
+}
+
+// @public
+export interface DecisionTimingRecord<TSeat extends string = string, TPhase extends string = string> extends PendingDecision<TSeat, TPhase> {
+    activeMs: number;
+    endedAt: number;
+    pausedMs: number;
+    startedAt: number;
+    // (undocumented)
+    status: DecisionTimingStatus;
+}
+
+// @public
+export interface DecisionTimingStats {
+    // (undocumented)
+    count: number;
+    // (undocumented)
+    maxMs: number;
+    // (undocumented)
+    meanMs: number;
+    // (undocumented)
+    medianMs: number;
+    // (undocumented)
+    totalMs: number;
+}
+
+// @public
+export function decisionTimingStats(durations: readonly number[]): DecisionTimingStats;
+
+// @public
+export type DecisionTimingStatus = 'complete' | 'abandoned';
+
+// @public
+export interface DecisionTimingSummary<TSeat extends string = string, TPhase extends string = string> {
+    abandoned: number;
+    // (undocumented)
+    byPhase: (DecisionTimingStats & {
+        phase: TPhase;
+    })[];
+    // (undocumented)
+    bySeat: (DecisionTimingStats & {
+        seat: TSeat;
+    })[];
+    // (undocumented)
+    bySeatAndPhase: (DecisionTimingStats & {
+        seat: TSeat;
+        phase: TPhase;
+    })[];
+    // (undocumented)
+    overall: DecisionTimingStats;
+}
+
+// @public
 export function deck(id?: string): ZoneConfig;
 
 // @public (undocumented)
@@ -1146,6 +1218,9 @@ export interface GridViewNamespace {
 }
 
 // @public
+export function groupReplaySteps<TEvent>(frames: readonly ReplayStepFrame<TEvent>[], options: ReplayStepOptions<TEvent>): ReplayStep<TEvent>[];
+
+// @public
 export function hand(seat: string, id?: string): ZoneConfig;
 
 // @public (undocumented)
@@ -1590,6 +1665,9 @@ export interface NearestReachablePathOptions<TCell> {
 }
 
 // @public
+export type OpenDecisionTiming<TSeat extends string = string, TPhase extends string = string> = Omit<DecisionTimingRecord<TSeat, TPhase>, 'status' | 'endedAt'>;
+
+// @public
 export function openResponseWindow<TResponse>(seats: readonly string[], first?: number, pending?: readonly {
     seat: string;
     response: TResponse;
@@ -1656,6 +1734,15 @@ export interface PatternSpec<TCell, TToken extends TokenRef<TCell> = TokenRef<TC
         offsets: readonly TCell[];
     };
     translate?: (origin: TCell, offset: TCell) => TCell;
+}
+
+// @public
+export interface PendingDecision<TSeat extends string = string, TPhase extends string = string> {
+    id?: string;
+    // (undocumented)
+    phase: TPhase;
+    // (undocumented)
+    seat: TSeat;
 }
 
 // @public
@@ -2584,6 +2671,38 @@ export interface ReplaySignatureCheck {
 // @public (undocumented)
 export type ReplaySignatureState = 'signed' | 'partial' | 'unsigned';
 
+// @public
+export interface ReplayStep<TEvent> {
+    actions: TEvent[];
+    actors: string[];
+    firstFrame: number;
+    lastFrame: number;
+    line: string;
+}
+
+// @public
+export function replayStepAtFrame<TEvent>(steps: readonly ReplayStep<TEvent>[], frame: number): number;
+
+// @public
+export interface ReplayStepFrame<TEvent> {
+    // (undocumented)
+    events: readonly TEvent[];
+}
+
+// @public
+export interface ReplayStepOptions<TEvent> {
+    actionKeyOf?(event: TEvent): string;
+    actionTypes: Iterable<string>;
+    actorOf(event: TEvent): string | undefined;
+    describe?(event: TEvent): string;
+    formatLine?(names: readonly string[], descriptions: readonly string[]): string;
+    nameOf?(actor: string): string;
+    typeOf?(event: TEvent): string;
+}
+
+// @public
+export function replayStepsOf<TEvent>(steps: readonly ReplayStep<TEvent>[], actor: string): number[];
+
 // @public (undocumented)
 export interface ReplaySubmissionContext {
     // (undocumented)
@@ -3353,6 +3472,9 @@ export interface SubmittedAction {
 
 // @public
 export function suggestStarThresholds(minimumActions: number): StarThresholds;
+
+// @public
+export function summarizeDecisionTimes<TSeat extends string, TPhase extends string>(records: readonly DecisionTimingRecord<TSeat, TPhase>[]): DecisionTimingSummary<TSeat, TPhase>;
 
 // @public (undocumented)
 export interface TargetChoiceEnumeration<TCandidate> {
