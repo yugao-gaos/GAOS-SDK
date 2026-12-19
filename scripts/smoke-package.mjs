@@ -58,7 +58,7 @@ try {
       "if (engine.GAOS_REPLAY_CONTROL_FORMAT_VERSION !== '1.6') process.exit(1);",
       "if (engine.GAOS_REPLAY_SYSTEM_ACTIONS_FORMAT_VERSION !== '1.5') process.exit(1);",
       "if (engine.GAOS_REPLAY_INTERACTION_FORMAT_VERSION !== '1.4') process.exit(1);",
-      "for (const entry of ['session-host', 'benchmark', 'ecosystem', 'evidence',",
+      "for (const entry of ['session-host', 'benchmark', 'ecosystem', 'evidence', 'statuses',",
       "  'leaderboard', 'presentation-client', 'seat-control', 'room-agent',",
       "  'room-agent-runtime', 'room-interaction', 'presentation-cues', 'room-host']) {",
       "  await import(`${sdk}/${entry}`);",

@@ -131,6 +131,7 @@ export default defineConfig({
           { text: 'Transport and interlocks', link: '/mechanisms/transport' },
           { text: 'Deterministic randomness', link: '/mechanisms/randomness' },
           { text: 'Contributions and Shapley values', link: '/mechanisms/contributions' },
+          { text: 'Statuses and conditions', link: '/mechanisms/statuses' },
           { text: 'Scoring and AI action limits', link: '/mechanisms/scoring' },
           { text: 'Solver', link: '/mechanisms/solver' },
           { text: 'Portable replay and verification', link: '/mechanisms/replay' },

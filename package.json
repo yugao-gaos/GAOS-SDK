@@ -86,6 +86,10 @@
       "types": "./dist/experience-providers.d.ts",
       "import": "./dist/experience-providers.js"
     },
+    "./statuses": {
+      "types": "./dist/statuses.d.ts",
+      "import": "./dist/statuses.js"
+    },
     "./decision": {
       "types": "./dist/decision.d.ts",
       "import": "./dist/decision.js"
