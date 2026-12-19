@@ -36,7 +36,7 @@ marginal worth, in the order the players were given. The values sum to
 
 ```ts
 // Win rate of each group of active seats over the same seeds.
-const impact = shapleyValues(['S', 'P', 'D', 'A'], group => winRate(group) * 100);
+const impact = shapleyValues(['north', 'east', 'south', 'west'], group => winRate(group) * 100);
 ```
 
 A typical source is a set of replays with the same seeds, one run per group of
