@@ -106,6 +106,10 @@
       "types": "./dist/narration.d.ts",
       "import": "./dist/narration.js"
     },
+    "./ambient-lines": {
+      "types": "./dist/ambient-lines.d.ts",
+      "import": "./dist/ambient-lines.js"
+    },
     "./benchmark": {
       "types": "./dist/benchmark.d.ts",
       "import": "./dist/benchmark.js"
