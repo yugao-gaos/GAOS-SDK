@@ -1,6 +1,6 @@
 # AI 决策下沉到 SDK：设计方案（草案）
 
-状态：方案，未动代码。等 Yu 确认后再开工。
+状态：方案，未动代码。已定：新开 `./decision` 子路径。其余等 Yu 确认后再开工。
 日期：2026-12-19
 对照代码：GAOS-SDK `main` 53ab944；beastforge `main` d38e3ca。
 
@@ -40,7 +40,7 @@ beastforge 其实已经是这个结构：`talkOptions` / `choiceOptions` 出候�
 
 ## 2. SDK 接口草图
 
-建议新开一个子路径 `@yugao-gaos/gaos-sdk/decision`（也可以并进 `./control`，见第 8 节的问题）。
+已定（Yu，2026-12-19）：新开子路径 `@yugao-gaos/gaos-sdk/decision`，不并进 `./control`。`./control` 只通过 `fromDecisionPipeline` 接入。
 
 ```ts
 import type { SubmittedAction } from './engine/contracts.js';
@@ -341,6 +341,6 @@ export interface MetricSet {
 
 ## 8. 需要 Yu 拍板的问题
 
-1. 新代码放新子路径 `./decision`，还是并进现有的 `./control`？我倾向新子路径，`./control` 只加一个 `fromDecisionPipeline` 适配。
+1. ~~新代码放新子路径 `./decision`，还是并进现有的 `./control`？~~ 已定（2026-12-19）：新开 `./decision`。
 2. 托管房间（线上多人）这一阶段要不要开模型选择？开的话要先做服务器端密钥代理和费用上限。
 3. 同伴策略要不要往“选择器权重”方向挪（第 6 步）？挪的话性格更好调，但要一轮回放验证；不挪的话保持在生成器里，最稳。
