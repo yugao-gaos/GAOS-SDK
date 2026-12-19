@@ -3,9 +3,16 @@
 GAOS used the v0.x line to refine its contracts before v1.0. Products should
 review the migration notes before adopting the stable surface.
 
-::: tip Latest release: v1.0.6
-Opt-in hosting guards, deterministic custom dice and portable replay prefixes.
+::: tip Latest release: v1.0.7
+Candidate decisions for AI seats, reasoning providers, and contribution measurement.
 :::
+
+## v1.0.7: candidate decisions and contributions
+
+AI seats can choose among game-generated candidates with rule or model
+selectors, call OpenAI-compatible or Ollama reasoning providers, and measure
+each seat's share of a team result. All additive. See the
+[release notes](/releases#v107).
 
 ## v1.0.6: hosted games and replay controls
 
