@@ -119,6 +119,39 @@ const selector = selectInOrder([
 prompt. Give the asking seat a deadline in product time: when it passes, decide
 with whatever `collectSupport` reports.
 
+## Scenario scoring
+
+When the subject cannot know which of a few futures will happen, for example
+whether a target stays put or relocates before a slow plan lands, it can score
+each plan in every future and play the best weighted total.
+
+```ts
+const scored = scoreAcrossScenarios({
+  scenarios: [
+    { id: 'stays', weight: 0.5, context: boardNow },
+    { id: 'relocates', weight: 0.5, context: boardAfterMove },
+  ],
+  shortlist: (scenario) => bestPlansOn(scenario.context), // best first
+  shortlistSize: 4,
+  key: (plan) => plan.order,
+  score: (plan, scenario) => scorePlanOn(scenario.context, plan), // number, { score, complete }, or undefined
+});
+const candidates = scenarioCandidates(scored, (entry) => ({ action: toAction(entry.plan), summary: describe(entry.plan) }));
+```
+
+Each scenario's shortlist is cut to `shortlistSize`, the union is scored in
+every scenario, and plans are returned best first by the weighted mean
+(weights are normalized by their sum; ties keep first-proposed order). A plan
+that cannot be scored in some scenario is dropped, or counted as zero there
+with `missing: 'zero'`. `complete: false` is passed through for the product to
+decide where the plan should be played.
+
+`scenarioCandidates` makes the total the candidate `score` and adds each
+scenario's score as an estimate under `scenarioMetric(id)` (`scenario:<id>`),
+so `highestScore`, `weightedEstimates`, guards, and the model selector work
+unchanged. Combine it with [teammate support](#teammate-support) when a
+teammate's promise should settle which scenario counts.
+
 ## Records, replay, and control
 
 `decide` returns a `record` with the candidate ids, the rules' first choice,

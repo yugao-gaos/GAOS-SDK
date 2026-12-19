@@ -981,3 +981,145 @@ export function describeSupport(
     ? `No promise of ${outcome.need} yet; waiting for ${names(outcome.waitingFor)}.`
     : `No promise of ${outcome.need}.`;
 }
+
+/*
+ * Scenario scoring.
+ *
+ * When the subject cannot know which of a few futures will happen (a target
+ * stays or moves, a teammate helps or not), it can score each plan in every
+ * scenario and play the plan with the best weighted total. The product supplies
+ * the scenarios, the plans worth comparing, and the scorer; the SDK does the
+ * bookkeeping so the result can feed the same selectors as any other candidate.
+ */
+
+/** One possible future, weighted by how much it should count. */
+export interface DecisionScenario<TContext = unknown> {
+  id: string;
+  /** Non-negative. Weights are normalized by their sum. */
+  weight: number;
+  /** Product data the scorer needs, for example the board in that future. */
+  context: TContext;
+}
+
+/** A plan's result in one scenario. `complete: false` means only part of it could be played there. */
+export interface ScenarioScore {
+  score: number;
+  complete?: boolean;
+}
+
+export interface ScenarioPlanScore<TPlan> {
+  key: string;
+  plan: TPlan;
+  /** Weighted mean of the scenario scores. */
+  total: number;
+  byScenario: Readonly<Record<string, ScenarioScore>>;
+  /** Scenarios whose own shortlist proposed this plan. */
+  proposedBy: readonly string[];
+}
+
+export interface ScoreAcrossScenariosOptions<TPlan, TContext = unknown> {
+  scenarios: readonly DecisionScenario<TContext>[];
+  /** Plans worth comparing in one scenario, best first. Their union is scored everywhere. */
+  shortlist(scenario: DecisionScenario<TContext>): readonly TPlan[];
+  /** Most plans taken from each scenario's shortlist. Defaults to all. */
+  shortlistSize?: number;
+  /** Identifies the same plan across scenarios. */
+  key(plan: TPlan): string;
+  /** The plan's result in a scenario, or undefined when it cannot be scored there. */
+  score(plan: TPlan, scenario: DecisionScenario<TContext>): number | ScenarioScore | undefined;
+  /** A plan without a score in some scenario is dropped (default) or counted as zero there. */
+  missing?: 'drop' | 'zero';
+}
+
+/** Weighted metric id for one scenario, shared with `estimates` and `weightedEstimates`. */
+export const scenarioMetric = (scenarioId: string): string => `scenario:${scenarioId}`;
+
+/**
+ * Score every shortlisted plan in every scenario. Returns plans best first by
+ * weighted total; ties keep the order in which plans were first proposed.
+ */
+export function scoreAcrossScenarios<TPlan, TContext = unknown>(
+  options: ScoreAcrossScenariosOptions<TPlan, TContext>,
+): ScenarioPlanScore<TPlan>[] {
+  const { scenarios } = options;
+  if (!Array.isArray(scenarios) || scenarios.length === 0) {
+    throw new TypeError('scoreAcrossScenarios needs at least one scenario');
+  }
+  const ids = new Set<string>();
+  let weightSum = 0;
+  for (const scenario of scenarios) {
+    assertId(scenario.id, 'scenario id');
+    if (ids.has(scenario.id)) throw new TypeError(`scenario id ${scenario.id} is repeated`);
+    ids.add(scenario.id);
+    if (typeof scenario.weight !== 'number' || !Number.isFinite(scenario.weight) || scenario.weight < 0) {
+      throw new RangeError(`weight for scenario ${scenario.id} must be a non-negative finite number`);
+    }
+    weightSum += scenario.weight;
+  }
+  if (weightSum <= 0) throw new RangeError('scenario weights must not all be zero');
+  const size = options.shortlistSize ?? Number.POSITIVE_INFINITY;
+  if (!(size >= 1)) throw new RangeError('shortlistSize must be at least 1');
+
+  const plans = new Map<string, { plan: TPlan; proposedBy: string[] }>();
+  for (const scenario of scenarios) {
+    let taken = 0;
+    for (const plan of options.shortlist(scenario)) {
+      if (taken >= size) break;
+      const key = options.key(plan);
+      const known = plans.get(key);
+      if (known === undefined) {
+        plans.set(key, { plan, proposedBy: [scenario.id] });
+        taken += 1;
+      } else if (!known.proposedBy.includes(scenario.id)) {
+        known.proposedBy.push(scenario.id);
+        taken += 1;
+      }
+    }
+  }
+
+  const scored: (ScenarioPlanScore<TPlan> & { index: number })[] = [];
+  let index = 0;
+  for (const [key, { plan, proposedBy }] of plans) {
+    const byScenario: Record<string, ScenarioScore> = {};
+    let total = 0;
+    let dropped = false;
+    for (const scenario of scenarios) {
+      const raw = options.score(plan, scenario);
+      let result: ScenarioScore | undefined;
+      if (typeof raw === 'number') result = { score: raw };
+      else if (raw !== undefined) result = { score: raw.score, ...(raw.complete === undefined ? {} : { complete: raw.complete }) };
+      if (result !== undefined && !Number.isFinite(result.score)) {
+        throw new TypeError(`score for plan ${key} in scenario ${scenario.id} must be finite`);
+      }
+      if (result === undefined) {
+        if (options.missing !== 'zero') { dropped = true; break; }
+        result = { score: 0, complete: false };
+      }
+      byScenario[scenario.id] = result;
+      total += (scenario.weight / weightSum) * result.score;
+    }
+    if (!dropped) scored.push({ key, plan, total, byScenario, proposedBy, index: index++ });
+  }
+  return scored
+    .sort((left, right) => right.total - left.total || left.index - right.index)
+    .map(({ index: _index, ...entry }) => entry);
+}
+
+/**
+ * Turn scenario scores into decision candidates: `score` is the weighted total
+ * and each scenario's score is an estimate under `scenarioMetric(id)`, so the
+ * usual selectors, guards and model prompts apply.
+ */
+export function scenarioCandidates<TPlan, TAction = SubmittedAction>(
+  scored: readonly ScenarioPlanScore<TPlan>[],
+  describe: (entry: ScenarioPlanScore<TPlan>) => Omit<DecisionCandidate<TAction>, 'id' | 'score'> & { id?: string },
+): DecisionCandidate<TAction>[] {
+  return scored.map((entry) => {
+    const described = describe(entry);
+    const estimates: Record<string, number> = { ...(described.estimates ?? {}) };
+    for (const [scenarioId, result] of Object.entries(entry.byScenario)) {
+      estimates[scenarioMetric(scenarioId)] = result.score;
+    }
+    return { ...described, id: described.id ?? entry.key, score: entry.total, estimates };
+  });
+}
