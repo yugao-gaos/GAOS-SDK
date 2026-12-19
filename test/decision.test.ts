@@ -28,17 +28,17 @@ const candidates: DecisionCandidate[] = [
   {
     id: 'thrust',
     action: action('thrust'),
-    summary: 'Thrust at the tail',
+    summary: 'Attack the gate',
     score: 3,
-    estimates: { stagger: 3, shield: 0 },
-    steps: [{ label: 'Lance', detail: 'two hexes, startup 2', estimates: { stagger: 3 } }],
+    estimates: { damage: 3, shield: 0 },
+    steps: [{ label: 'Charge', detail: 'two tiles, startup 2', estimates: { damage: 3 } }],
   },
   {
     id: 'guard',
     action: action('guard'),
-    summary: 'Guard Alden',
+    summary: 'Guard Bea',
     score: 2,
-    estimates: { stagger: 0, shield: 4 },
+    estimates: { damage: 0, shield: 4 },
   },
   {
     id: 'rest',
@@ -82,9 +82,9 @@ describe('rule selectors', () => {
     const ranked = highestScore().rank(request(), [candidates[2]!, candidates[1]!, candidates[0]!]);
     expect(ranked.map((entry) => entry.candidateId)).toEqual(['thrust', 'guard', 'rest']);
 
-    const careful = weightedEstimates({ id: 'careful', weights: { stagger: 0.5, shield: 1 } });
+    const careful = weightedEstimates({ id: 'careful', weights: { damage: 0.5, shield: 1 } });
     expect((await decide(generator, careful, request()))?.candidate.id).toBe('guard');
-    expect(careful.weights).toEqual({ stagger: 0.5, shield: 1 });
+    expect(careful.weights).toEqual({ damage: 0.5, shield: 1 });
   });
 
   it('ties keep generator order and unscored candidates rank last', () => {
@@ -97,7 +97,7 @@ describe('rule selectors', () => {
   });
 
   it('rejects non-finite weights', () => {
-    expect(() => weightedEstimates({ id: 'bad', weights: { stagger: Number.NaN } })).toThrow(TypeError);
+    expect(() => weightedEstimates({ id: 'bad', weights: { damage: Number.NaN } })).toThrow(TypeError);
   });
 
   it('seeded pick is reproducible and temperature 0 is the best', async () => {
@@ -183,25 +183,25 @@ describe('selectInOrder', () => {
 describe('modelSelector', () => {
   it('may pick against the rule ranking and says a line; the model sees steps, metrics, and scores', async () => {
     const seen: ExperienceReasoningRequest[] = [];
-    const ranker = weightedEstimates({ id: 'balanced', weights: { stagger: 1, shield: 0.5 } });
+    const ranker = weightedEstimates({ id: 'balanced', weights: { damage: 1, shield: 0.5 } });
     const selector = modelSelector({
       id: 'model',
-      providers: [model(['{"pick": 2, "line": "  I have you,   Alden. "}'], seen)],
-      direction: 'You are a hunter.',
+      providers: [model(['{"pick": 2, "line": "  I have you,   Bea. "}'], seen)],
+      direction: 'You are a player.',
       timeoutMs: 1000,
       ranker,
     });
-    const result = await decide(generator, selector, request({ ask: 'Choose your plan.', talk: { speaker: 'Marek', table: 'Alden: cover me!' } }));
+    const result = await decide(generator, selector, request({ ask: 'Choose your plan.', talk: { speaker: 'Cal', table: 'Bea: cover me!' } }));
     expect(result?.candidate.id).toBe('guard');
-    expect(result?.selection.line).toBe('I have you, Alden.');
+    expect(result?.selection.line).toBe('I have you, Bea.');
     expect(result?.record.usage).toEqual({ inputTokens: 10, outputTokens: 5, costUsd: 0.001 });
     const prompt = seen[0]!.messages[1]!.content;
-    expect(seen[0]!.messages[0]!.content).toBe('You are a hunter.');
-    expect(prompt).toContain('1. Thrust at the tail [rule score 3]');
-    expect(prompt).toContain('metrics: stagger +3');
-    expect(prompt).toContain('- Lance: two hexes, startup 2 (stagger +3)');
-    expect(prompt).toContain('Weights: stagger +1, shield +0.5');
-    expect(prompt).toContain('Alden: cover me!');
+    expect(seen[0]!.messages[0]!.content).toBe('You are a player.');
+    expect(prompt).toContain('1. Attack the gate [rule score 3]');
+    expect(prompt).toContain('metrics: damage +3');
+    expect(prompt).toContain('- Charge: two tiles, startup 2 (damage +3)');
+    expect(prompt).toContain('Weights: damage +1, shield +0.5');
+    expect(prompt).toContain('Bea: cover me!');
     expect(seen[0]!.response).toEqual({ kind: 'json' });
   });
 
@@ -289,7 +289,7 @@ describe('defaultModelPrompt', () => {
       shown: [{ number: 1, candidate: candidates[0]! }],
       direction: 'rules',
     });
-    expect(messages[1]!.content).toContain('1. Thrust at the tail');
+    expect(messages[1]!.content).toContain('1. Attack the gate');
     expect(messages[1]!.content).toContain('"pick"');
   });
 });
