@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { createIdleHints, type IdleHint, type IdleHintDecision } from '../src/room-host.js';
 
 function harness(overrides: { idleMs?: number; suspended?: () => boolean } = {}) {
@@ -34,8 +34,6 @@ function harness(overrides: { idleMs?: number; suspended?: () => boolean } = {})
 }
 
 describe('idle hints', () => {
-  afterEach(() => vi.useRealTimers());
-
   it('shows one hint after the seat has been idle on a decision', () => {
     const run = harness();
     run.decide('choose-target');
@@ -140,21 +138,26 @@ describe('idle hints', () => {
   });
 
   it('checks on its own with the default timer and stops it on cancel', () => {
-    vi.useFakeTimers();
-    const shown: IdleHint[] = [];
-    let time = 0;
-    const hints = createIdleHints({
-      seat: 'east',
-      read: () => ({ key: 'plan', message: () => 'take your time' }),
-      onHint: (hint) => shown.push(hint),
-      now: () => time,
-    });
-    vi.advanceTimersByTime(500); // the decision is seen at time 0
-    time = 25_000;
-    vi.advanceTimersByTime(500);
-    expect(shown).toEqual([{ seat: 'east', key: 'plan', message: 'take your time' }]);
-    hints.cancel();
-    expect(vi.getTimerCount()).toBe(0);
+    // Fake only the interval timer: faking every clock can stall the runner's own hooks on older Node versions.
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const shown: IdleHint[] = [];
+      let time = 0;
+      const hints = createIdleHints({
+        seat: 'east',
+        read: () => ({ key: 'plan', message: () => 'take your time' }),
+        onHint: (hint) => shown.push(hint),
+        now: () => time,
+      });
+      vi.advanceTimersByTime(500); // the decision is seen at time 0
+      time = 25_000;
+      vi.advanceTimersByTime(500);
+      expect(shown).toEqual([{ seat: 'east', key: 'plan', message: 'take your time' }]);
+      hints.cancel();
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('uses an injected scheduler and rejects bad timings', () => {
