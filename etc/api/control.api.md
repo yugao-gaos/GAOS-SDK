@@ -159,7 +159,7 @@ export interface ControlSource<TObservation = unknown> {
 }
 
 // @public (undocumented)
-export type ControlSourceKind = 'behavior-tree' | 'human-input' | 'agent-input';
+export type ControlSourceKind = 'behavior-tree' | 'human-input' | 'agent-input' | 'decision-pipeline';
 
 // @public
 export class ControlSourceRegistry<TObservation = unknown> {

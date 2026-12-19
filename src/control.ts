@@ -8,7 +8,8 @@ import type { SubmittedAction } from './engine/contracts.js';
 export type ControlSourceKind =
   | 'behavior-tree'
   | 'human-input'
-  | 'agent-input';
+  | 'agent-input'
+  | 'decision-pipeline';
 
 export type ControlSubject =
   | {
@@ -52,6 +53,7 @@ const CONTROL_SOURCE_KINDS: readonly ControlSourceKind[] = [
   'behavior-tree',
   'human-input',
   'agent-input',
+  'decision-pipeline',
 ];
 
 function assertSourceId(id: string): void {
