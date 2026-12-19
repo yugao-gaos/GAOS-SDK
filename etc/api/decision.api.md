@@ -4,6 +4,21 @@
 
 ```ts
 
+// @public (undocumented)
+export interface AnswerSupportOptions<TAction = SubmittedAction> {
+    // (undocumented)
+    line?: (answer: SupportAnswer, candidate?: DecisionCandidate<TAction>) => string | undefined;
+    maxScoreLoss?: number;
+    preferredId?: string;
+    provides?: (candidate: DecisionCandidate<TAction>, request: SupportRequest) => boolean;
+}
+
+// @public
+export function answerSupportRequest<TAction = SubmittedAction>(request: SupportRequest, teammate: ControlSubject, candidates: readonly DecisionCandidate<TAction>[], options?: AnswerSupportOptions<TAction>): SupportReply;
+
+// @public
+export const assumesSupportTag: (need: string) => string;
+
 // @public
 export interface CandidateGenerator<TObservation = unknown, TAction = SubmittedAction> {
     // (undocumented)
@@ -27,6 +42,9 @@ export type CandidateSelectorKind = 'rule' | 'model' | 'custom';
 
 // @public
 type Cell = [number, number];
+
+// @public
+export function collectSupport(request: SupportRequest, teammates: readonly ControlSubject[], replies: readonly SupportReply[]): SupportOutcome;
 
 // @public (undocumented)
 const COMMITMENT_SCHEME: "gaos.commit.sha256.v1";
@@ -221,6 +239,9 @@ export interface DecisionTalk {
 // @public
 export function defaultModelPrompt<TObservation, TAction>(input: ModelPromptInput<TObservation, TAction>): ExperienceReasoningMessage[];
 
+// @public
+export function describeSupport(outcome: SupportOutcome, name?: (subject: ControlSubject) => string): string;
+
 // @public (undocumented)
 const EXPERIENCE_PROVIDER_KINDS: readonly ["reasoning", "speech_recognition", "speech_synthesis", "live_world", "replay_video"];
 
@@ -395,6 +416,9 @@ export function parseModelPick(text: string, count: number, options?: {
     maxLineLength?: number;
 }): ParsedModelPick | null;
 
+// @public
+export const providesSupportTag: (need: string) => string;
+
 // @public (undocumented)
 export interface RankedCandidate {
     // (undocumented)
@@ -462,6 +486,62 @@ interface SubmittedAction {
     y?: number;
     zoneId?: string;
 }
+
+// @public (undocumented)
+export type SupportAnswer = 'promised' | 'refused';
+
+// @public
+export interface SupportOutcome {
+    // (undocumented)
+    need: string;
+    promisedBy: readonly ControlSubject[];
+    // (undocumented)
+    replies: readonly SupportReply[];
+    // (undocumented)
+    requestId: string;
+    // (undocumented)
+    status: SupportStatus;
+    waitingFor: readonly ControlSubject[];
+}
+
+// @public
+export interface SupportReply {
+    // (undocumented)
+    answer: SupportAnswer;
+    // (undocumented)
+    by: ControlSubject;
+    candidateId?: string;
+    line?: string;
+    // (undocumented)
+    requestId: string;
+}
+
+// @public
+export interface SupportRequest {
+    ask?: string;
+    // (undocumented)
+    from: ControlSubject;
+    id: string;
+    need: string;
+    target?: string;
+}
+
+// @public
+export function supportSelector<TObservation = unknown, TAction = SubmittedAction>(options: SupportSelectorOptions<TObservation, TAction>): RankingSelector<TObservation, TAction>;
+
+// @public (undocumented)
+export interface SupportSelectorOptions<TObservation = unknown, TAction = SubmittedAction> {
+    assumes?: (candidate: DecisionCandidate<TAction>) => boolean;
+    // (undocumented)
+    id?: string;
+    // (undocumented)
+    need: string;
+    ranker?: RankingSelector<TObservation, TAction>;
+    support: (request: DecisionRequest<TObservation, TAction>) => SupportOutcome | SupportStatus | undefined;
+}
+
+// @public (undocumented)
+export type SupportStatus = 'promised' | 'refused' | 'unknown';
 
 // @public
 export function weightedEstimates<TObservation = unknown, TAction = SubmittedAction>(options: WeightedEstimatesOptions): RankingSelector<TObservation, TAction>;

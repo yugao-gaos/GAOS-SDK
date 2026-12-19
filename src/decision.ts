@@ -1,10 +1,11 @@
 import { agentActionKey } from './engine/agent-action.js';
 import type { SubmittedAction } from './engine/contracts.js';
 import { mulberry32, fnv1a } from './engine/random.js';
-import type {
-  ControlContext,
-  ControlSource,
-  ControlSubject,
+import {
+  controlSubjectKey,
+  type ControlContext,
+  type ControlSource,
+  type ControlSubject,
 } from './control.js';
 import type {
   ExperienceReasoningMessage,
@@ -781,4 +782,202 @@ export function modelSelector<TObservation = unknown, TAction = SubmittedAction>
       }
     },
   };
+}
+
+/*
+ * Teammate support.
+ *
+ * Some plans only work if a teammate makes something true first: a slow
+ * actor that acts after a target moves can either ask teammates to hold the
+ * target in place, or plan for where the target will be. The asking seat tags
+ * its candidates with the support they assume; teammates answer from their own
+ * candidates; a support selector then picks among the asker's candidates by
+ * what was promised. The product decides when to ask and how the question is
+ * shown at the table.
+ */
+
+/** A seat asks its teammates to make something true before it acts. */
+export interface SupportRequest {
+  /** Unique within the match, for example `<seat>:<round>:<need>`. */
+  id: string;
+  from: ControlSubject;
+  /** Product-defined condition, for example 'hold-target'. */
+  need: string;
+  /** What the support is about, for example a target id. */
+  target?: string;
+  /** The question in plain words, for chat and model prompts. */
+  ask?: string;
+}
+
+export type SupportAnswer = 'promised' | 'refused';
+
+/** One teammate's answer. */
+export interface SupportReply {
+  requestId: string;
+  by: ControlSubject;
+  answer: SupportAnswer;
+  /** The teammate candidate that provides the support, when promised by rule code. */
+  candidateId?: string;
+  /** An optional line to say at the table. */
+  line?: string;
+}
+
+export type SupportStatus = 'promised' | 'refused' | 'unknown';
+
+/** What the asking seat knows when it decides. */
+export interface SupportOutcome {
+  requestId: string;
+  need: string;
+  status: SupportStatus;
+  /** Teammates that promised, in reply order. */
+  promisedBy: readonly ControlSubject[];
+  /** Teammates that have not answered. */
+  waitingFor: readonly ControlSubject[];
+  replies: readonly SupportReply[];
+}
+
+/** Tag on a candidate that only works if `need` is provided by a teammate. */
+export const assumesSupportTag = (need: string): string => `assumes:${need}`;
+/** Tag on a teammate candidate that provides `need`. */
+export const providesSupportTag = (need: string): string => `provides:${need}`;
+
+export interface AnswerSupportOptions<TAction = SubmittedAction> {
+  /** Candidate the teammate would play anyway. Defaults to its first candidate. */
+  preferredId?: string;
+  /**
+   * How much generator score the teammate gives up to help. 0 (the default)
+   * promises only when its preferred candidate already provides the need.
+   */
+  maxScoreLoss?: number;
+  /** Product check that a candidate provides the need. Defaults to the `provides:<need>` tag. */
+  provides?: (candidate: DecisionCandidate<TAction>, request: SupportRequest) => boolean;
+  line?: (answer: SupportAnswer, candidate?: DecisionCandidate<TAction>) => string | undefined;
+}
+
+/**
+ * Rule answer for an AI teammate, computed from its own candidates. When it
+ * promises with a candidate other than its preferred one, it should play that
+ * candidate: `candidateId` names it.
+ */
+export function answerSupportRequest<TAction = SubmittedAction>(
+  request: SupportRequest,
+  teammate: ControlSubject,
+  candidates: readonly DecisionCandidate<TAction>[],
+  options: AnswerSupportOptions<TAction> = {},
+): SupportReply {
+  assertId(request.id, 'support request id');
+  assertId(request.need, 'support need');
+  const maxLoss = options.maxScoreLoss ?? 0;
+  if (!Number.isFinite(maxLoss) || maxLoss < 0) {
+    throw new RangeError('maxScoreLoss must be a non-negative finite number');
+  }
+  const provides = options.provides
+    ?? ((candidate: DecisionCandidate<TAction>) => candidate.tags?.includes(providesSupportTag(request.need)) ?? false);
+  const preferred = (options.preferredId === undefined
+    ? candidates[0]
+    : candidates.find((candidate) => candidate.id === options.preferredId)) ?? candidates[0];
+  let chosen: DecisionCandidate<TAction> | undefined;
+  if (preferred !== undefined && provides(preferred, request)) {
+    chosen = preferred;
+  } else if (preferred !== undefined && maxLoss > 0) {
+    const floor = finiteOr(preferred.score, 0) - maxLoss;
+    chosen = candidates
+      .filter((candidate) => provides(candidate, request) && finiteOr(candidate.score, Number.NEGATIVE_INFINITY) >= floor)
+      .sort((left, right) => finiteOr(right.score, 0) - finiteOr(left.score, 0))[0];
+  }
+  const answer: SupportAnswer = chosen === undefined ? 'refused' : 'promised';
+  const line = options.line?.(answer, chosen);
+  return {
+    requestId: request.id,
+    by: teammate,
+    answer,
+    ...(chosen === undefined ? {} : { candidateId: chosen.id }),
+    ...(line === undefined ? {} : { line }),
+  };
+}
+
+/**
+ * Combine teammates' replies. Promised as soon as one teammate promises;
+ * refused once every asked teammate refused; otherwise unknown. Replies from
+ * seats that were not asked, or for another request, are ignored, and a
+ * teammate's latest reply replaces its earlier one.
+ */
+export function collectSupport(
+  request: SupportRequest,
+  teammates: readonly ControlSubject[],
+  replies: readonly SupportReply[],
+): SupportOutcome {
+  const asked = new Map(teammates.map((teammate) => [controlSubjectKey(teammate), teammate]));
+  const latest = new Map<string, SupportReply>();
+  for (const reply of replies) {
+    if (reply.requestId !== request.id) continue;
+    const key = controlSubjectKey(reply.by);
+    if (!asked.has(key)) continue;
+    latest.delete(key);
+    latest.set(key, reply);
+  }
+  const answered = [...latest.values()];
+  const promisedBy = answered.filter((reply) => reply.answer === 'promised').map((reply) => reply.by);
+  const waitingFor = [...asked.entries()].filter(([key]) => !latest.has(key)).map(([, subject]) => subject);
+  const status: SupportStatus = promisedBy.length > 0
+    ? 'promised'
+    : asked.size > 0 && waitingFor.length === 0 ? 'refused' : 'unknown';
+  return { requestId: request.id, need: request.need, status, promisedBy, waitingFor, replies: answered };
+}
+
+export interface SupportSelectorOptions<TObservation = unknown, TAction = SubmittedAction> {
+  id?: string;
+  need: string;
+  /** The support outcome for this decision, for example read from the observation. */
+  support: (request: DecisionRequest<TObservation, TAction>) => SupportOutcome | SupportStatus | undefined;
+  /** Orders candidates inside the allowed set. Defaults to `highestScore()`. */
+  ranker?: RankingSelector<TObservation, TAction>;
+  /** Candidate assumes the need. Defaults to the `assumes:<need>` tag. */
+  assumes?: (candidate: DecisionCandidate<TAction>) => boolean;
+}
+
+/**
+ * Pick by promised support. When support is promised, the best candidate that
+ * assumes it wins (or the best overall if none assumes it). When it is refused
+ * or unknown, candidates that assume it are set aside, so an unanswered
+ * question is treated as no support. If every candidate assumes it, the best
+ * of them is still returned so the seat always acts.
+ */
+export function supportSelector<TObservation = unknown, TAction = SubmittedAction>(
+  options: SupportSelectorOptions<TObservation, TAction>,
+): RankingSelector<TObservation, TAction> {
+  assertId(options.need, 'support need');
+  const id = options.id ?? `support:${options.need}`;
+  const ranker = options.ranker ?? highestScore<TObservation, TAction>();
+  const tag = assumesSupportTag(options.need);
+  const assumes = options.assumes ?? ((candidate: DecisionCandidate<TAction>) => candidate.tags?.includes(tag) ?? false);
+  const statusOf = (request: DecisionRequest<TObservation, TAction>): SupportStatus => {
+    const outcome = options.support(request);
+    if (outcome === undefined) return 'unknown';
+    return typeof outcome === 'string' ? outcome : outcome.status;
+  };
+  return ranking(id, (request, candidates) => {
+    const promised = statusOf(request) === 'promised';
+    const [inside, outside] = [
+      candidates.filter((candidate) => assumes(candidate) === promised),
+      candidates.filter((candidate) => assumes(candidate) !== promised),
+    ];
+    const first = inside.length > 0 ? inside : outside;
+    const rest = inside.length > 0 ? outside : [];
+    // Allowed candidates come first in the ranker's order; the rest follow, also ranked.
+    return [...ranker.rank(request, first), ...ranker.rank(request, rest)];
+  }, ranker.weights);
+}
+
+/** One plain sentence about the support outcome, for chat or a model prompt. */
+export function describeSupport(
+  outcome: SupportOutcome,
+  name: (subject: ControlSubject) => string = (subject) => (subject.kind === 'seat' ? subject.seat : subject.actorId),
+): string {
+  const names = (subjects: readonly ControlSubject[]) => subjects.map(name).join(', ');
+  if (outcome.status === 'promised') return `${names(outcome.promisedBy)} promised: ${outcome.need}.`;
+  if (outcome.status === 'refused') return `No teammate can provide ${outcome.need}.`;
+  return outcome.waitingFor.length > 0
+    ? `No promise of ${outcome.need} yet; waiting for ${names(outcome.waitingFor)}.`
+    : `No promise of ${outcome.need}.`;
 }

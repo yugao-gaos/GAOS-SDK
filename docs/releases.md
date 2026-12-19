@@ -15,6 +15,13 @@ AI choices for seats no player controls until a player must decide. It also adds
 `SeatTickets` for single-use seat tickets and `assertSeatOwners`. See
 [turn rooms](/room-host).
 
+### Teammate support in decisions
+
+`/decision` adds `answerSupportRequest`, `collectSupport`, `supportSelector` and
+`describeSupport`, so a seat can ask teammates to provide a condition before it
+acts and choose between a plan that relies on it and one that does not. See
+[teammate support](/decision#teammate-support).
+
 ## v1.0.7
 
 Additive release. No migration is needed.
